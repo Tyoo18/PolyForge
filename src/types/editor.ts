@@ -3,6 +3,7 @@ export type EditSubMode = "VERTEX" | "FACE";
 export type PaintSubMode = "FACE" | "OBJECT";
 export type TransformMode = "translate" | "rotate" | "scale";
 export type PrimitiveType = "box" | "cylinder" | "cone" | "plane";
+export type BooleanOperation = "SUBTRACT" | "UNION" | "INTERSECT";
 
 export interface SceneNodeData {
   id: string;

@@ -22,6 +22,7 @@ export function App() {
     snapSize,
     pivotMode,
     selectedId,
+    selectedIds,
     setMode,
     setTransformMode,
   } = useEditorStore();
@@ -45,6 +46,7 @@ export function App() {
     transformMode,
     pivotMode,
     selectedId,
+    selectedIds,
     sceneManager,
     interactionManager,
   ]);
@@ -65,8 +67,11 @@ export function App() {
         return;
       }
 
+      const key = e.key.toLowerCase();
+      const isMod = e.ctrlKey || e.metaKey;
+
       // Undo / Redo
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      if (isMod && key === "z") {
         e.preventDefault();
         if (e.shiftKey) {
           sceneManager?.redo();
@@ -76,9 +81,33 @@ export function App() {
         interactionManager?.refreshHelpers();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+      if (isMod && key === "y") {
         e.preventDefault();
         sceneManager?.redo();
+        interactionManager?.refreshHelpers();
+        return;
+      }
+
+      // Duplicate Selected (Ctrl+D)
+      if (isMod && key === "d") {
+        e.preventDefault();
+        sceneManager?.duplicateSelected();
+        interactionManager?.refreshHelpers();
+        return;
+      }
+
+      // Ungroup Selected (Ctrl+Backspace or Ctrl+Shift+G)
+      if (isMod && (e.key === "Backspace" || (e.shiftKey && key === "g"))) {
+        e.preventDefault();
+        sceneManager?.ungroupSelected();
+        interactionManager?.refreshHelpers();
+        return;
+      }
+
+      // Group Selected (Ctrl+G)
+      if (isMod && !e.shiftKey && key === "g") {
+        e.preventDefault();
+        sceneManager?.groupSelected();
         interactionManager?.refreshHelpers();
         return;
       }
@@ -91,18 +120,20 @@ export function App() {
       }
 
       // Transform gizmo hotkeys
-      const key = e.key.toLowerCase();
-      if (key === "g") setTransformMode("translate");
-      if (key === "r") setTransformMode("rotate");
-      if (key === "s" && !e.ctrlKey && !e.metaKey) setTransformMode("scale");
+      if (!isMod) {
+        if (key === "g") setTransformMode("translate");
+        if (key === "r") setTransformMode("rotate");
+        if (key === "s") setTransformMode("scale");
+      }
 
-      // Delete selected node in Object mode
+      // Delete selected nodes in Object mode (only when Ctrl/Cmd is NOT held)
       if (
+        !isMod &&
         (e.key === "Delete" || e.key === "Backspace") &&
         mode === "OBJECT" &&
-        selectedId
+        selectedIds.length > 0
       ) {
-        sceneManager?.deleteNode(selectedId);
+        sceneManager?.deleteSelected();
         interactionManager?.refreshHelpers();
       }
     };
@@ -111,7 +142,7 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     mode,
-    selectedId,
+    selectedIds,
     sceneManager,
     interactionManager,
     setMode,

@@ -1,4 +1,12 @@
 import * as THREE from "three";
+import {
+  Brush,
+  Evaluator,
+  ADDITION,
+  SUBTRACTION,
+  INTERSECTION,
+} from "three-bvh-csg";
+import type { BooleanOperation } from "../types/editor";
 
 const EPSILON = 1e-4;
 
@@ -470,5 +478,82 @@ export class GeometryEditor {
         child.position.sub(internalOffset);
       }
     }
+  }
+
+  /**
+   * Performs 3D CSG Boolean (SUBTRACT, UNION, INTERSECT) on two meshes in world space,
+   * returning a clean non-indexed BufferGeometry preserving vertexColors.
+   */
+  public static booleanOperation(
+    meshA: THREE.Mesh,
+    meshB: THREE.Mesh,
+    op: BooleanOperation,
+  ): THREE.BufferGeometry | null {
+    meshA.updateWorldMatrix(true, false);
+    meshB.updateWorldMatrix(true, false);
+
+    const prepareForCSG = (mesh: THREE.Mesh): THREE.BufferGeometry => {
+      const g = mesh.geometry.clone();
+      g.applyMatrix4(mesh.matrixWorld);
+      if (!g.getAttribute("normal")) {
+        g.computeVertexNormals();
+      }
+      const pos = g.getAttribute("position");
+      if (!g.getAttribute("color")) {
+        const colors = new Float32Array(pos.count * 3).fill(0.9);
+        g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      }
+      // Remove UV if present so both brushes share identical attribute schemas
+      if (g.getAttribute("uv")) {
+        g.deleteAttribute("uv");
+      }
+      return g;
+    };
+
+    const geomA = prepareForCSG(meshA);
+    const geomB = prepareForCSG(meshB);
+
+    const brushA = new Brush(geomA);
+    const brushB = new Brush(geomB);
+    brushA.updateMatrixWorld();
+    brushB.updateMatrixWorld();
+
+    const evaluator = new Evaluator();
+    evaluator.attributes = ["position", "normal", "color"];
+
+    const csgOp =
+      op === "SUBTRACT"
+        ? SUBTRACTION
+        : op === "UNION"
+          ? ADDITION
+          : INTERSECTION;
+
+    const resultBrush = evaluator.evaluate(brushA, brushB, csgOp);
+    geomA.dispose();
+    geomB.dispose();
+
+    const rawResult = resultBrush.geometry;
+    if (
+      !rawResult ||
+      !rawResult.getAttribute("position") ||
+      rawResult.getAttribute("position").count === 0
+    ) {
+      rawResult?.dispose();
+      return null;
+    }
+
+    const finalGeom = rawResult.index
+      ? rawResult.toNonIndexed()
+      : rawResult.clone();
+    rawResult.dispose();
+    finalGeom.computeVertexNormals();
+
+    const pos = finalGeom.getAttribute("position");
+    if (!finalGeom.getAttribute("color")) {
+      const fallback = new Float32Array(pos.count * 3).fill(0.9);
+      finalGeom.setAttribute("color", new THREE.BufferAttribute(fallback, 3));
+    }
+
+    return finalGeom;
   }
 }

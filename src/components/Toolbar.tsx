@@ -13,6 +13,7 @@ import {
   MousePointer,
   Edit3,
   Paintbrush,
+  Copy,
 } from "lucide-react";
 import { useEditorStore } from "../store/useEditorStore";
 import { SceneManager } from "../engine/SceneManager";
@@ -36,6 +37,7 @@ export function Toolbar({
     snapEnabled,
     snapSize,
     selectedId,
+    selectedIds,
     canUndo,
     canRedo,
     setMode,
@@ -57,6 +59,12 @@ export function Toolbar({
 
   const handleTransformChange = (nextTransform: TransformMode) => {
     setTransformMode(nextTransform);
+  };
+
+  const handleDuplicate = () => {
+    if (!sceneManager || !interactionManager) return;
+    sceneManager.duplicateSelected();
+    interactionManager.refreshHelpers();
   };
 
   const handleUndo = () => {
@@ -108,7 +116,6 @@ export function Toolbar({
 
       {/* Center: Add Primitives + Transform Gizmo + Grid Snap */}
       <div className="flex items-center gap-2">
-        {/* Add Primitives */}
         <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded p-0.5">
           <button
             onClick={() => handleAddPrimitive("box")}
@@ -204,8 +211,18 @@ export function Toolbar({
         </div>
       </div>
 
-      {/* Right: Undo/Redo + Export */}
+      {/* Right: Duplicate + Undo/Redo + Export */}
       <div className="flex items-center gap-2">
+        <button
+          onClick={handleDuplicate}
+          disabled={selectedIds.length === 0}
+          title="Duplicate Selected (Ctrl+D)"
+          className="flex items-center gap-1 px-2 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-300 rounded-xs disabled:opacity-30"
+        >
+          <Copy className="w-3.5 h-3.5 text-orange-400" />
+          <span>Dup</span>
+        </button>
+
         <div className="flex items-center bg-zinc-900 border border-zinc-800 rounded p-0.5">
           <button
             onClick={handleUndo}

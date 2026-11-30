@@ -20,6 +20,7 @@ interface EditorState {
   activeColor: string;
 
   selectedId: string | null;
+  selectedIds: string[];
   selectedTransform: TransformValues | null;
   nodes: SceneNodeData[];
 
@@ -37,6 +38,8 @@ interface EditorState {
   setActiveColor: (hex: string) => void;
 
   setSelectedId: (id: string | null) => void;
+  setSelectedIds: (ids: string[]) => void;
+  toggleSelectedId: (id: string) => void;
   setSelectedTransform: (transform: TransformValues | null) => void;
   setNodes: (nodes: SceneNodeData[]) => void;
   setHistoryFlags: (canUndo: boolean, canRedo: boolean) => void;
@@ -54,6 +57,7 @@ export const useEditorStore = create<EditorState>((set) => ({
   activeColor: "#f97316",
 
   selectedId: null,
+  selectedIds: [],
   selectedTransform: null,
   nodes: [],
 
@@ -70,7 +74,35 @@ export const useEditorStore = create<EditorState>((set) => ({
   setPivotMode: (pivotMode) => set({ pivotMode }),
   setActiveColor: (activeColor) => set({ activeColor }),
 
-  setSelectedId: (selectedId) => set({ selectedId }),
+  setSelectedId: (id) =>
+    set({
+      selectedId: id,
+      selectedIds: id ? [id] : [],
+      pivotMode: false,
+    }),
+
+  setSelectedIds: (ids) => {
+    const unique = Array.from(new Set(ids));
+    set({
+      selectedIds: unique,
+      selectedId: unique.length > 0 ? unique[unique.length - 1] : null,
+      pivotMode: false,
+    });
+  },
+
+  toggleSelectedId: (id) =>
+    set((state) => {
+      const exists = state.selectedIds.includes(id);
+      const next = exists
+        ? state.selectedIds.filter((item) => item !== id)
+        : [...state.selectedIds, id];
+      return {
+        selectedIds: next,
+        selectedId: next.length > 0 ? next[next.length - 1] : null,
+        pivotMode: false,
+      };
+    }),
+
   setSelectedTransform: (selectedTransform) => set({ selectedTransform }),
   setNodes: (nodes) => set({ nodes }),
   setHistoryFlags: (canUndo, canRedo) => set({ canUndo, canRedo }),

@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import type {
+  BooleanOperation,
   PrimitiveType,
   SceneNodeData,
   SerializedNode,
@@ -9,6 +10,7 @@ import type {
   TransformValues,
 } from "../types/editor";
 import { useEditorStore } from "../store/useEditorStore";
+import { GeometryEditor } from "./GeometryEditor";
 
 export class SceneManager {
   public scene: THREE.Scene;
@@ -246,11 +248,35 @@ export class SceneManager {
     return candidate.parent || this.assetRoot;
   }
 
-  // --- Selection, Hierarchy & Transform Controls ---
+  // --- Selection, Multi-Select, Duplicate, Group, Ungroup, Align & Boolean ---
 
   public getObjectById(id: string | null): THREE.Object3D | null {
     if (!id) return null;
     return this.objectMap.get(id) || null;
+  }
+
+  public getTopLevelSelectedObjects(): THREE.Object3D[] {
+    const ids = useEditorStore.getState().selectedIds;
+    const selectedSet = new Set(ids);
+    const result: THREE.Object3D[] = [];
+
+    for (const id of ids) {
+      const obj = this.objectMap.get(id);
+      if (!obj) continue;
+      let ancestorSelected = false;
+      let curr = obj.parent;
+      while (curr && curr !== this.assetRoot) {
+        if (curr.userData.id && selectedSet.has(curr.userData.id)) {
+          ancestorSelected = true;
+          break;
+        }
+        curr = curr.parent;
+      }
+      if (!ancestorSelected) {
+        result.push(obj);
+      }
+    }
+    return result;
   }
 
   public getAllMeshes(): THREE.Mesh[] {
@@ -264,16 +290,242 @@ export class SceneManager {
   }
 
   public selectObject(id: string | null) {
-    const store = useEditorStore.getState();
-    store.setSelectedId(id);
-
-    const obj = this.getObjectById(id);
-    if (obj && store.mode === "OBJECT") {
-      this.transformControls.attach(obj);
-    } else {
-      this.transformControls.detach();
-    }
+    useEditorStore.getState().setSelectedId(id);
     this.syncSelectedTransform();
+  }
+
+  public selectMultiple(ids: string[]) {
+    useEditorStore.getState().setSelectedIds(ids);
+    this.syncSelectedTransform();
+  }
+
+  public toggleSelectObject(id: string) {
+    useEditorStore.getState().toggleSelectedId(id);
+    this.syncSelectedTransform();
+  }
+
+  public duplicateSelected() {
+    const targets = this.getTopLevelSelectedObjects();
+    if (targets.length === 0) return;
+
+    const { snapEnabled, snapSize } = useEditorStore.getState();
+    const offset = snapEnabled ? snapSize : 0.25;
+    const newIds: string[] = [];
+
+    const cloneRecursive = (
+      src: THREE.Object3D,
+      parent: THREE.Object3D,
+      isRoot: boolean,
+    ): THREE.Object3D => {
+      let copy: THREE.Object3D;
+      if (src instanceof THREE.Mesh) {
+        const clonedGeom = src.geometry.clone();
+        const mesh = new THREE.Mesh(clonedGeom, this.createMaterial());
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        copy = mesh;
+      } else {
+        copy = new THREE.Group();
+      }
+
+      const newId = crypto.randomUUID();
+      copy.userData.id = newId;
+      copy.name = isRoot ? `${src.name}_copy` : src.name;
+      copy.visible = src.visible;
+      copy.position.copy(src.position);
+      if (isRoot) {
+        copy.position.x += offset;
+      }
+      copy.rotation.copy(src.rotation);
+      copy.scale.copy(src.scale);
+
+      parent.add(copy);
+      this.objectMap.set(newId, copy);
+
+      for (const child of src.children) {
+        if (child.userData.id) {
+          cloneRecursive(child, copy, false);
+        }
+      }
+      return copy;
+    };
+
+    for (const target of targets) {
+      const parent = target.parent || this.assetRoot;
+      const cloned = cloneRecursive(target, parent, true);
+      newIds.push(cloned.userData.id);
+    }
+
+    this.selectMultiple(newIds);
+    this.syncOutliner();
+    this.pushHistory();
+  }
+
+  public groupSelected() {
+    const targets = this.getTopLevelSelectedObjects();
+    if (targets.length === 0) return;
+
+    const commonParent = targets[0].parent || this.assetRoot;
+    const centroid = new THREE.Vector3();
+    const wp = new THREE.Vector3();
+
+    for (const t of targets) {
+      t.updateWorldMatrix(true, false);
+      t.getWorldPosition(wp);
+      centroid.add(wp);
+    }
+    centroid.divideScalar(targets.length);
+
+    const group = new THREE.Group();
+    const id = crypto.randomUUID();
+    group.userData.id = id;
+    group.name = `Group_${this.objectMap.size + 1}`;
+
+    commonParent.add(group);
+    group.position.copy(commonParent.worldToLocal(centroid));
+    group.updateWorldMatrix(true, false);
+    this.objectMap.set(id, group);
+
+    for (const t of targets) {
+      group.attach(t);
+    }
+
+    this.selectObject(id);
+    this.syncOutliner();
+    this.pushHistory();
+  }
+
+  /**
+   * Releases all children of selected THREE.Group(s) back to the group's parent
+   * while preserving their world transforms, then deletes the empty group(s).
+   */
+  public ungroupSelected() {
+    const targets = this.getTopLevelSelectedObjects();
+    const groups = targets.filter(
+      (obj): obj is THREE.Group => obj instanceof THREE.Group,
+    );
+    if (groups.length === 0) return;
+
+    const releasedIds: string[] = [];
+
+    for (const group of groups) {
+      const parent = group.parent || this.assetRoot;
+      const children = [...group.children].filter((c) =>
+        Boolean(c.userData.id),
+      );
+
+      for (const child of children) {
+        parent.attach(child);
+        releasedIds.push(child.userData.id);
+      }
+
+      if (this.transformControls.object === group) {
+        this.transformControls.detach();
+      }
+      if (group.userData.id) {
+        this.objectMap.delete(group.userData.id);
+      }
+      parent.remove(group);
+    }
+
+    this.selectMultiple(releasedIds);
+    this.syncOutliner();
+    this.pushHistory();
+  }
+
+  /**
+   * Figma-style bounding-box alignment across X, Y, or Z for 2+ selected objects.
+   */
+  public alignSelected(axis: "x" | "y" | "z", edge: "MIN" | "CENTER" | "MAX") {
+    const targets = this.getTopLevelSelectedObjects();
+    if (targets.length < 2) return;
+
+    const itemBoxes = targets.map((obj) => {
+      obj.updateWorldMatrix(true, true);
+      const box = new THREE.Box3().setFromObject(obj);
+      return { obj, box };
+    });
+
+    const totalBox = new THREE.Box3();
+    for (const item of itemBoxes) {
+      totalBox.union(item.box);
+    }
+
+    const targetCoord =
+      edge === "MIN"
+        ? totalBox.min[axis]
+        : edge === "MAX"
+          ? totalBox.max[axis]
+          : (totalBox.min[axis] + totalBox.max[axis]) * 0.5;
+
+    for (const { obj, box } of itemBoxes) {
+      const currentCoord =
+        edge === "MIN"
+          ? box.min[axis]
+          : edge === "MAX"
+            ? box.max[axis]
+            : (box.min[axis] + box.max[axis]) * 0.5;
+
+      const worldDelta = targetCoord - currentCoord;
+      if (Math.abs(worldDelta) < 1e-6) continue;
+
+      const worldPos = new THREE.Vector3();
+      obj.getWorldPosition(worldPos);
+      worldPos[axis] += worldDelta;
+
+      if (obj.parent) {
+        obj.position.copy(obj.parent.worldToLocal(worldPos));
+      } else {
+        obj.position.copy(worldPos);
+      }
+    }
+
+    this.syncSelectedTransform();
+    this.pushHistory();
+  }
+
+  public applyBooleanOnSelected(op: BooleanOperation): boolean {
+    const ids = useEditorStore.getState().selectedIds;
+    if (ids.length !== 2) return false;
+
+    const objA = this.getObjectById(ids[0]);
+    const objB = this.getObjectById(ids[1]);
+    if (!(objA instanceof THREE.Mesh) || !(objB instanceof THREE.Mesh))
+      return false;
+
+    const resultGeom = GeometryEditor.booleanOperation(objA, objB, op);
+    if (!resultGeom) return false;
+
+    const parent = objA.parent || this.assetRoot;
+    parent.updateWorldMatrix(true, false);
+
+    const invParent = parent.matrixWorld.clone().invert();
+    resultGeom.applyMatrix4(invParent);
+    resultGeom.computeBoundingBox();
+
+    const center = new THREE.Vector3();
+    resultGeom.boundingBox?.getCenter(center);
+    resultGeom.translate(-center.x, -center.y, -center.z);
+
+    const newMesh = new THREE.Mesh(resultGeom, this.createMaterial());
+    newMesh.castShadow = true;
+    newMesh.receiveShadow = true;
+    newMesh.position.copy(center);
+
+    const newId = crypto.randomUUID();
+    newMesh.userData.id = newId;
+    newMesh.name = `${objA.name}_${op.toLowerCase()}`;
+
+    parent.add(newMesh);
+    this.objectMap.set(newId, newMesh);
+
+    this.removeNodeInternal(objA.userData.id);
+    this.removeNodeInternal(objB.userData.id);
+
+    this.selectObject(newId);
+    this.syncOutliner();
+    this.pushHistory();
+    return true;
   }
 
   public setTransformGizmoMode(mode: TransformMode) {
@@ -296,6 +548,7 @@ export class SceneManager {
   public updateSelectedTransform(
     axis: "position" | "rotation" | "scale",
     values: [number, number, number],
+    commitHistory = true,
   ) {
     const id = useEditorStore.getState().selectedId;
     const obj = this.getObjectById(id);
@@ -317,7 +570,9 @@ export class SceneManager {
       );
     }
     this.syncSelectedTransform();
-    this.pushHistory();
+    if (commitHistory) {
+      this.pushHistory();
+    }
   }
 
   public syncSelectedTransform() {
@@ -369,20 +624,19 @@ export class SceneManager {
       : this.assetRoot;
     if (!targetParent || !(targetParent instanceof THREE.Group)) return;
 
-    // Prevent circular parenting (moving parent inside its own descendant)
     let check: THREE.Object3D | null = targetParent;
     while (check) {
       if (check === node) return;
       check = check.parent;
     }
 
-    targetParent.attach(node); // Preserves world transform cleanly
+    targetParent.attach(node);
     this.syncOutliner();
     this.syncSelectedTransform();
     this.pushHistory();
   }
 
-  public deleteNode(id: string) {
+  private removeNodeInternal(id: string) {
     const obj = this.getObjectById(id);
     if (!obj) return;
 
@@ -405,9 +659,28 @@ export class SceneManager {
     });
 
     obj.parent?.remove(obj);
-    if (useEditorStore.getState().selectedId === id) {
-      this.selectObject(null);
+  }
+
+  public deleteNode(id: string) {
+    this.removeNodeInternal(id);
+    const remaining = useEditorStore
+      .getState()
+      .selectedIds.filter((item) => item !== id);
+    this.selectMultiple(remaining);
+    this.syncOutliner();
+    this.pushHistory();
+  }
+
+  public deleteSelected() {
+    const targets = this.getTopLevelSelectedObjects();
+    if (targets.length === 0) return;
+
+    for (const t of targets) {
+      if (t.userData.id) {
+        this.removeNodeInternal(t.userData.id);
+      }
     }
+    this.selectObject(null);
     this.syncOutliner();
     this.pushHistory();
   }
@@ -548,12 +821,10 @@ export class SceneManager {
     this.restoreTree(parsed, this.assetRoot);
     this.syncOutliner();
 
-    const selectedId = useEditorStore.getState().selectedId;
-    if (selectedId && this.objectMap.has(selectedId)) {
-      this.selectObject(selectedId);
-    } else {
-      this.selectObject(null);
-    }
+    const validIds = useEditorStore
+      .getState()
+      .selectedIds.filter((id) => this.objectMap.has(id));
+    this.selectMultiple(validIds);
     this.updateHistoryFlags();
   }
 

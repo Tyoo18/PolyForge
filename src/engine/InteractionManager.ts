@@ -11,12 +11,14 @@ export class InteractionManager {
   private pointerDownPos = new THREE.Vector2();
 
   // Visual Helpers
-  private selectionWireframe: THREE.LineSegments | null = null;
+  private selectionWireframeGroup: THREE.Group | null = null;
   private faceHighlightMesh: THREE.Mesh;
   private vertexHandleGroup: THREE.Group;
   private vertexSphereGeom = new THREE.SphereGeometry(0.045, 8, 8);
 
-  // Proxies for Gizmo attachment in Edit & Pivot modes
+  // Proxies for Gizmo attachment in Multi-Object, Edit & Pivot modes
+  private multiProxy = new THREE.Object3D();
+  private prevMultiProxyMatrix = new THREE.Matrix4();
   private editProxy = new THREE.Object3D();
   private pivotProxy = new THREE.Object3D();
   private prevProxyLocalPos = new THREE.Vector3();
@@ -47,10 +49,11 @@ export class InteractionManager {
     this.sceneManager.helperGroup.add(this.vertexHandleGroup);
 
     // Attach proxies to scene
+    this.sceneManager.scene.add(this.multiProxy);
     this.sceneManager.scene.add(this.editProxy);
     this.sceneManager.scene.add(this.pivotProxy);
 
-    // Listen to TransformControls updates for Edit & Pivot proxies
+    // Listen to TransformControls updates for Multi-Object, Edit & Pivot proxies
     this.sceneManager.transformControls.addEventListener(
       "objectChange",
       this.handleProxyChange,
@@ -83,6 +86,7 @@ export class InteractionManager {
     dom.removeEventListener("pointerdown", this.onPointerDown);
     dom.removeEventListener("pointerup", this.onPointerUp);
     dom.removeEventListener("pointermove", this.onPointerMove);
+    this.clearSelectionWireframe();
     this.vertexSphereGeom.dispose();
     this.faceHighlightMesh.geometry.dispose();
   }
@@ -123,7 +127,6 @@ export class InteractionManager {
 
   private onPointerUp = (e: PointerEvent) => {
     if (e.button !== 0) return;
-    // Ignore drags (camera orbit or gizmo drag)
     const moveDist = Math.hypot(
       e.clientX - this.pointerDownPos.x,
       e.clientY - this.pointerDownPos.y,
@@ -145,19 +148,23 @@ export class InteractionManager {
       );
       if (hits.length > 0) {
         let target: THREE.Object3D = hits[0].object;
-        // Hold Shift to select parent Group (e.g., an NPC limb group)
+        // Double-click or Alt+Click selects parent Group if nested
         if (
-          e.shiftKey &&
+          e.altKey &&
           target.parent &&
           target.parent !== this.sceneManager.assetRoot
         ) {
           target = target.parent;
         }
         if (target.userData.id) {
-          this.sceneManager.selectObject(target.userData.id);
+          if (e.ctrlKey || e.metaKey || e.shiftKey) {
+            this.sceneManager.toggleSelectObject(target.userData.id);
+          } else {
+            this.sceneManager.selectObject(target.userData.id);
+          }
           this.refreshHelpers();
         }
-      } else {
+      } else if (!e.ctrlKey && !e.metaKey && !e.shiftKey) {
         this.sceneManager.selectObject(null);
         this.refreshHelpers();
       }
@@ -226,6 +233,74 @@ export class InteractionManager {
     }
   };
 
+  /**
+   * Selects all top-level scene objects whose projected 3D bounding box intersects
+   * the 2D screen marquee rectangle.
+   */
+  public boxSelect(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    additive: boolean,
+  ) {
+    const state = useEditorStore.getState();
+    if (state.mode !== "OBJECT") return;
+
+    const minX = Math.min(x1, x2);
+    const maxX = Math.max(x1, x2);
+    const minY = Math.min(y1, y2);
+    const maxY = Math.max(y1, y2);
+
+    const rect = this.sceneManager.renderer.domElement.getBoundingClientRect();
+    this.sceneManager.camera.updateMatrixWorld();
+
+    const matchedIds: string[] = [];
+    const box = new THREE.Box3();
+    const projected = new THREE.Vector3();
+
+    for (const child of this.sceneManager.assetRoot.children) {
+      if (!child.visible || !child.userData.id) continue;
+      box.setFromObject(child);
+      if (box.isEmpty()) continue;
+
+      const samplePoints = [
+        box.getCenter(new THREE.Vector3()),
+        new THREE.Vector3(box.min.x, box.min.y, box.min.z),
+        new THREE.Vector3(box.min.x, box.min.y, box.max.z),
+        new THREE.Vector3(box.min.x, box.max.y, box.min.z),
+        new THREE.Vector3(box.min.x, box.max.y, box.max.z),
+        new THREE.Vector3(box.max.x, box.min.y, box.min.z),
+        new THREE.Vector3(box.max.x, box.min.y, box.max.z),
+        new THREE.Vector3(box.max.x, box.max.y, box.min.z),
+        new THREE.Vector3(box.max.x, box.max.y, box.max.z),
+      ];
+
+      let hit = false;
+      for (const pt of samplePoints) {
+        projected.copy(pt).project(this.sceneManager.camera);
+        if (projected.z > 1) continue;
+        const sx = ((projected.x + 1) / 2) * rect.width + rect.left;
+        const sy = ((-projected.y + 1) / 2) * rect.height + rect.top;
+        if (sx >= minX && sx <= maxX && sy >= minY && sy <= maxY) {
+          hit = true;
+          break;
+        }
+      }
+
+      if (hit) {
+        matchedIds.push(child.userData.id);
+      }
+    }
+
+    if (additive) {
+      this.sceneManager.selectMultiple([...state.selectedIds, ...matchedIds]);
+    } else {
+      this.sceneManager.selectMultiple(matchedIds);
+    }
+    this.refreshHelpers();
+  }
+
   private attachEditProxyToLocalPoint(
     mesh: THREE.Mesh,
     localPt: THREE.Vector3,
@@ -243,6 +318,40 @@ export class InteractionManager {
 
   private handleProxyChange = () => {
     const state = useEditorStore.getState();
+
+    // Multi-Object Transform in OBJECT mode
+    if (state.mode === "OBJECT" && !state.pivotMode) {
+      const topLevel = this.sceneManager.getTopLevelSelectedObjects();
+      if (topLevel.length <= 1) return;
+
+      this.multiProxy.updateMatrixWorld(true);
+      const deltaMatrix = new THREE.Matrix4().multiplyMatrices(
+        this.multiProxy.matrixWorld,
+        this.prevMultiProxyMatrix.clone().invert(),
+      );
+
+      for (const obj of topLevel) {
+        obj.updateWorldMatrix(true, false);
+        const nextWorld = new THREE.Matrix4().multiplyMatrices(
+          deltaMatrix,
+          obj.matrixWorld,
+        );
+        const parentInv = obj.parent
+          ? obj.parent.matrixWorld.clone().invert()
+          : new THREE.Matrix4();
+        const nextLocal = new THREE.Matrix4().multiplyMatrices(
+          parentInv,
+          nextWorld,
+        );
+        nextLocal.decompose(obj.position, obj.quaternion, obj.scale);
+      }
+
+      this.prevMultiProxyMatrix.copy(this.multiProxy.matrixWorld);
+      this.buildSelectionWireframes(topLevel, "#f97316");
+      return;
+    }
+
+    // Edit Mode Vertex / Face pulling
     if (state.mode !== "EDIT") return;
 
     const selectedObj = this.sceneManager.getObjectById(state.selectedId);
@@ -294,31 +403,27 @@ export class InteractionManager {
 
   public refreshHelpers() {
     const state = useEditorStore.getState();
-    const selectedObj = this.sceneManager.getObjectById(state.selectedId);
+    const topLevelSelected = this.sceneManager.getTopLevelSelectedObjects();
+    const primaryObj = this.sceneManager.getObjectById(state.selectedId);
 
-    // Clear old wireframe & vertex handles
-    if (this.selectionWireframe) {
-      this.sceneManager.helperGroup.remove(this.selectionWireframe);
-      this.selectionWireframe.geometry.dispose();
-      this.selectionWireframe = null;
-    }
+    this.clearSelectionWireframe();
     this.clearVertexHandles();
     this.faceHighlightMesh.visible = false;
 
-    if (!selectedObj) {
+    if (topLevelSelected.length === 0 && !primaryObj) {
       this.sceneManager.transformControls.detach();
       return;
     }
 
-    // Pivot Mode handling
-    if (state.mode === "OBJECT" && state.pivotMode) {
-      selectedObj.updateWorldMatrix(true, false);
+    // Pivot Mode handling (single selection)
+    if (state.mode === "OBJECT" && state.pivotMode && primaryObj) {
+      primaryObj.updateWorldMatrix(true, false);
       const worldPos = new THREE.Vector3();
-      selectedObj.getWorldPosition(worldPos);
+      primaryObj.getWorldPosition(worldPos);
       this.pivotProxy.position.copy(worldPos);
       this.sceneManager.transformControls.setMode("translate");
       this.sceneManager.transformControls.attach(this.pivotProxy);
-      this.buildSelectionWireframe(selectedObj, "#38bdf8");
+      this.buildSelectionWireframes([primaryObj], "#38bdf8");
       return;
     }
 
@@ -326,23 +431,44 @@ export class InteractionManager {
       this.selectedVertexLocal = null;
       this.selectedFaceTris = [];
       this.sceneManager.transformControls.setMode(state.transformMode);
-      this.sceneManager.transformControls.attach(selectedObj);
-      this.buildSelectionWireframe(selectedObj, "#f97316");
+
+      if (topLevelSelected.length === 1) {
+        this.sceneManager.transformControls.attach(topLevelSelected[0]);
+      } else if (topLevelSelected.length > 1) {
+        const centroid = new THREE.Vector3();
+        const wp = new THREE.Vector3();
+        for (const obj of topLevelSelected) {
+          obj.updateWorldMatrix(true, false);
+          obj.getWorldPosition(wp);
+          centroid.add(wp);
+        }
+        centroid.divideScalar(topLevelSelected.length);
+
+        this.multiProxy.position.copy(centroid);
+        this.multiProxy.rotation.set(0, 0, 0);
+        this.multiProxy.scale.set(1, 1, 1);
+        this.multiProxy.updateMatrixWorld(true);
+        this.prevMultiProxyMatrix.copy(this.multiProxy.matrixWorld);
+
+        this.sceneManager.transformControls.attach(this.multiProxy);
+      }
+
+      this.buildSelectionWireframes(topLevelSelected, "#f97316");
       return;
     }
 
     if (state.mode === "EDIT") {
-      if (!(selectedObj instanceof THREE.Mesh)) {
+      if (!(primaryObj instanceof THREE.Mesh)) {
         this.sceneManager.transformControls.detach();
         return;
       }
-      this.buildSelectionWireframe(selectedObj, "#52525b");
+      this.buildSelectionWireframes([primaryObj], "#52525b");
 
       if (state.editSubMode === "VERTEX") {
-        this.rebuildVertexHandles(selectedObj);
+        this.rebuildVertexHandles(primaryObj);
         if (this.selectedVertexLocal) {
           this.attachEditProxyToLocalPoint(
-            selectedObj,
+            primaryObj,
             this.selectedVertexLocal,
           );
         } else {
@@ -350,12 +476,12 @@ export class InteractionManager {
         }
       } else {
         if (this.selectedFaceTris.length > 0) {
-          this.showFaceOverlay(selectedObj, this.selectedFaceTris);
+          this.showFaceOverlay(primaryObj, this.selectedFaceTris);
           const centroid = this.computeFaceCentroid(
-            selectedObj.geometry,
+            primaryObj.geometry,
             this.selectedFaceTris,
           );
-          this.attachEditProxyToLocalPoint(selectedObj, centroid);
+          this.attachEditProxyToLocalPoint(primaryObj, centroid);
         } else {
           this.sceneManager.transformControls.detach();
         }
@@ -363,9 +489,9 @@ export class InteractionManager {
       return;
     }
 
-    if (state.mode === "PAINT") {
+    if (state.mode === "PAINT" && primaryObj) {
       this.sceneManager.transformControls.detach();
-      this.buildSelectionWireframe(selectedObj, "#a1a1aa");
+      this.buildSelectionWireframes([primaryObj], "#a1a1aa");
     }
   }
 
@@ -402,31 +528,47 @@ export class InteractionManager {
 
   // --- Helper Rendering Internals ---
 
-  private buildSelectionWireframe(target: THREE.Object3D, hex: string) {
-    const group = new THREE.Group();
-    target.updateWorldMatrix(true, true);
-
-    target.traverse((child) => {
-      if (child instanceof THREE.Mesh) {
-        const edges = new THREE.EdgesGeometry(child.geometry, 15);
-        const line = new THREE.LineSegments(
-          edges,
-          new THREE.LineBasicMaterial({ color: hex }),
-        );
-        line.applyMatrix4(child.matrixWorld);
-        group.add(line);
+  private clearSelectionWireframe() {
+    if (!this.selectionWireframeGroup) return;
+    this.selectionWireframeGroup.traverse((obj) => {
+      if (obj instanceof THREE.LineSegments) {
+        obj.geometry.dispose();
+        (obj.material as THREE.Material).dispose();
       }
     });
+    this.sceneManager.helperGroup.remove(this.selectionWireframeGroup);
+    this.selectionWireframeGroup = null;
+  }
 
-    // Flatten into single helper reference
-    if (group.children.length > 0) {
-      const first = group.children[0] as THREE.LineSegments;
-      this.selectionWireframe = first;
-      // Attach any extra lines to first so cleanup disposes all
-      for (let i = 1; i < group.children.length; i++) {
-        first.add(group.children[i]);
-      }
-      this.sceneManager.helperGroup.add(first);
+  /**
+   * Renders accurate world-space wireframes for one or multiple selected objects/groups
+   * inside a neutral origin container (fixing the double-transform bug on Groups).
+   */
+  private buildSelectionWireframes(targets: THREE.Object3D[], hex: string) {
+    this.clearSelectionWireframe();
+    if (targets.length === 0) return;
+
+    const rootHelper = new THREE.Group();
+
+    for (const target of targets) {
+      target.updateWorldMatrix(true, true);
+      target.traverse((child) => {
+        if (child instanceof THREE.Mesh && child.visible) {
+          const edges = new THREE.EdgesGeometry(child.geometry, 15);
+          const line = new THREE.LineSegments(
+            edges,
+            new THREE.LineBasicMaterial({ color: hex }),
+          );
+          line.matrixAutoUpdate = false;
+          line.matrix.copy(child.matrixWorld);
+          rootHelper.add(line);
+        }
+      });
+    }
+
+    if (rootHelper.children.length > 0) {
+      this.selectionWireframeGroup = rootHelper;
+      this.sceneManager.helperGroup.add(rootHelper);
     }
   }
 

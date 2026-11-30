@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo } from "react";
 import {
   FolderPlus,
   Folder,
@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ChevronDown,
   CornerLeftUp,
+  Group,
 } from "lucide-react";
 import { useEditorStore } from "../store/useEditorStore";
 import { SceneManager } from "../engine/SceneManager";
@@ -21,21 +22,61 @@ interface OutlinerProps {
 }
 
 export function Outliner({ sceneManager, interactionManager }: OutlinerProps) {
-  const { nodes, selectedId } = useEditorStore();
+  const { nodes, selectedId, selectedIds } = useEditorStore();
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [draggedId, setDraggedId] = useState<string | null>(null);
 
-  const handleCreateGroup = () => {
+  // Flattened visible order for Shift+Click range selection
+  const flatVisibleIds = useMemo(() => {
+    const list: string[] = [];
+    const walk = (items: SceneNodeData[]) => {
+      for (const item of items) {
+        list.push(item.id);
+        if (item.type === "group" && !collapsed[item.id]) {
+          walk(item.children);
+        }
+      }
+    };
+    walk(nodes);
+    return list;
+  }, [nodes, collapsed]);
+
+  const handleCreateEmptyGroup = () => {
     if (!sceneManager || !interactionManager) return;
     sceneManager.createGroup(undefined, selectedId);
     interactionManager.refreshHelpers();
   };
 
-  const handleSelect = (id: string) => {
+  const handleGroupSelected = () => {
     if (!sceneManager || !interactionManager) return;
-    sceneManager.selectObject(id);
+    sceneManager.groupSelected();
+    interactionManager.refreshHelpers();
+  };
+
+  const handleNodeClick = (e: React.MouseEvent, id: string) => {
+    if (!sceneManager || !interactionManager) return;
+
+    if (e.shiftKey && selectedId && flatVisibleIds.includes(selectedId)) {
+      const idxA = flatVisibleIds.indexOf(selectedId);
+      const idxB = flatVisibleIds.indexOf(id);
+      if (idxA !== -1 && idxB !== -1) {
+        const [start, end] = idxA < idxB ? [idxA, idxB] : [idxB, idxA];
+        const rangeIds = flatVisibleIds.slice(start, end + 1);
+        sceneManager.selectMultiple(
+          e.ctrlKey || e.metaKey ? [...selectedIds, ...rangeIds] : rangeIds,
+        );
+        interactionManager.refreshHelpers();
+        return;
+      }
+    }
+
+    if (e.ctrlKey || e.metaKey) {
+      sceneManager.toggleSelectObject(id);
+    } else {
+      sceneManager.selectObject(id);
+    }
     interactionManager.refreshHelpers();
   };
 
@@ -52,13 +93,16 @@ export function Outliner({ sceneManager, interactionManager }: OutlinerProps) {
   };
 
   const handleMoveToRoot = () => {
-    if (!selectedId || !sceneManager || !interactionManager) return;
-    sceneManager.reparentNode(selectedId, null);
+    if (!sceneManager || !interactionManager) return;
+    for (const id of selectedIds) {
+      sceneManager.reparentNode(id, null);
+    }
     interactionManager.refreshHelpers();
   };
 
   const renderNode = (node: SceneNodeData, depth = 0) => {
-    const isSelected = selectedId === node.id;
+    const isSelected = selectedIds.includes(node.id);
+    const isPrimary = selectedId === node.id;
     const isCollapsed = !!collapsed[node.id];
 
     return (
@@ -89,13 +133,15 @@ export function Outliner({ sceneManager, interactionManager }: OutlinerProps) {
             }
             setDraggedId(null);
           }}
-          onClick={() => handleSelect(node.id)}
+          onClick={(e) => handleNodeClick(e, node.id)}
           onDoubleClick={() => handleStartRename(node)}
           style={{ paddingLeft: `${depth * 14 + 8}px` }}
           className={`group flex items-center justify-between pr-2 py-1.5 text-xs cursor-pointer border-b border-zinc-900/60 ${
-            isSelected
-              ? "bg-orange-500/15 text-orange-300 font-medium"
-              : "text-zinc-300 hover:bg-zinc-900"
+            isPrimary
+              ? "bg-orange-500/20 text-orange-300 font-medium"
+              : isSelected
+                ? "bg-orange-500/10 text-orange-200"
+                : "text-zinc-300 hover:bg-zinc-900"
           }`}
         >
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -185,29 +231,36 @@ export function Outliner({ sceneManager, interactionManager }: OutlinerProps) {
     <aside className="w-64 bg-zinc-950 border-r border-zinc-800 flex flex-col shrink-0">
       <div className="h-9 px-3 border-b border-zinc-800 flex items-center justify-between">
         <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
-          Outliner
+          Outliner {selectedIds.length > 1 ? `(${selectedIds.length})` : ""}
         </span>
         <div className="flex items-center gap-1">
           <button
             onClick={handleMoveToRoot}
-            disabled={!selectedId}
+            disabled={selectedIds.length === 0}
             title="Unparent (Move to Root)"
             className="p-1 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 rounded-xs disabled:opacity-30"
           >
             <CornerLeftUp className="w-3.5 h-3.5" />
           </button>
           <button
-            onClick={handleCreateGroup}
-            title="New Group (THREE.Group)"
+            onClick={handleGroupSelected}
+            disabled={selectedIds.length === 0}
+            title="Group Selected (Ctrl+G)"
+            className="p-1 text-zinc-400 hover:text-amber-300 hover:bg-zinc-900 rounded-xs disabled:opacity-30"
+          >
+            <Group className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={handleCreateEmptyGroup}
+            title="New Empty Group"
             className="flex items-center gap-1 px-1.5 py-0.5 text-xs text-zinc-300 hover:bg-zinc-900 border border-zinc-800 rounded-xs"
           >
             <FolderPlus className="w-3.5 h-3.5 text-amber-400" />
-            <span>Group</span>
+            <span>New</span>
           </button>
         </div>
       </div>
 
-      {/* Drop onto empty area to move node back to AssetRoot */}
       <div
         onDragOver={(e) => {
           if (draggedId) e.preventDefault();
@@ -232,8 +285,9 @@ export function Outliner({ sceneManager, interactionManager }: OutlinerProps) {
       </div>
 
       <div className="p-2.5 border-t border-zinc-800 text-[11px] text-zinc-500 leading-relaxed">
-        Drag items onto a <span className="text-amber-400">Group</span> to build
-        jointed NPC limbs. Double-click to rename.
+        <span className="text-zinc-300">Ctrl/Shift+Click</span> to multi-select,
+        then press <span className="text-amber-400">Ctrl+G</span> to group.
+        Double-click to rename.
       </div>
     </aside>
   );
