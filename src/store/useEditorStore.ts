@@ -4,83 +4,134 @@ import type {
   EditSubMode,
   PaintSubMode,
   TransformMode,
+  CameraViewPreset,
+  ReferenceSlot,
+  ReferencePlaneConfig,
   SceneNodeData,
   TransformValues,
 } from "../types/editor";
 
 interface EditorState {
+  projectId: string;
+  projectName: string;
+  lastSavedAt: number | null;
+
   mode: EditorMode;
   editSubMode: EditSubMode;
   paintSubMode: PaintSubMode;
   transformMode: TransformMode;
+  cameraView: CameraViewPreset;
   snapEnabled: boolean;
   snapSize: number;
   mirrorX: boolean;
+  xrayVertices: boolean;
+  nudgeStep: number;
   pivotMode: boolean;
   activeColor: string;
-
+  referencePlanes: Record<ReferenceSlot, ReferencePlaneConfig>;
+  nodes: SceneNodeData[];
   selectedId: string | null;
   selectedIds: string[];
   selectedTransform: TransformValues | null;
-  nodes: SceneNodeData[];
-
   canUndo: boolean;
   canRedo: boolean;
 
+  setProjectInfo: (id: string, name: string, savedAt?: number | null) => void;
+  setProjectName: (name: string) => void;
+  setLastSavedAt: (savedAt: number | null) => void;
   setMode: (mode: EditorMode) => void;
-  setEditSubMode: (subMode: EditSubMode) => void;
-  setPaintSubMode: (subMode: PaintSubMode) => void;
+  setEditSubMode: (sub: EditSubMode) => void;
+  setPaintSubMode: (sub: PaintSubMode) => void;
   setTransformMode: (mode: TransformMode) => void;
+  setCameraView: (view: CameraViewPreset) => void;
   setSnapEnabled: (enabled: boolean) => void;
+  toggleSnap: () => void;
   setSnapSize: (size: number) => void;
-  setMirrorX: (enabled: boolean) => void;
-  setPivotMode: (enabled: boolean) => void;
-  setActiveColor: (hex: string) => void;
-
+  setMirrorX: (mirror: boolean) => void;
+  setXrayVertices: (xray: boolean) => void;
+  setNudgeStep: (step: number) => void;
+  setPivotMode: (pivot: boolean) => void;
+  setActiveColor: (color: string) => void;
+  updateReferencePlane: (
+    slot: ReferenceSlot,
+    patch: Partial<ReferencePlaneConfig>,
+  ) => void;
+  setNodes: (nodes: SceneNodeData[]) => void;
   setSelectedId: (id: string | null) => void;
   setSelectedIds: (ids: string[]) => void;
   toggleSelectedId: (id: string) => void;
-  setSelectedTransform: (transform: TransformValues | null) => void;
-  setNodes: (nodes: SceneNodeData[]) => void;
+  setSelectedTransform: (t: TransformValues | null) => void;
   setHistoryFlags: (canUndo: boolean, canRedo: boolean) => void;
 }
 
+const defaultRefPlane = (): ReferencePlaneConfig => ({
+  imageUrl: null,
+  opacity: 0.45,
+  scale: 2.0,
+  offsetX: 0,
+  offsetY: 0,
+  visible: true,
+});
+
 export const useEditorStore = create<EditorState>((set) => ({
+  projectId: crypto.randomUUID(),
+  projectName: "Untitled_Asset",
+  lastSavedAt: null,
+
   mode: "OBJECT",
   editSubMode: "VERTEX",
   paintSubMode: "FACE",
   transformMode: "translate",
+  cameraView: "PERSP",
   snapEnabled: true,
   snapSize: 0.25,
-  mirrorX: false,
+  mirrorX: true,
+  xrayVertices: false,
+  nudgeStep: 0.05,
   pivotMode: false,
   activeColor: "#f97316",
-
+  referencePlanes: {
+    front: defaultRefPlane(),
+    side: defaultRefPlane(),
+  },
+  nodes: [],
   selectedId: null,
   selectedIds: [],
   selectedTransform: null,
-  nodes: [],
-
   canUndo: false,
   canRedo: false,
 
+  setProjectInfo: (projectId, projectName, savedAt = null) =>
+    set({ projectId, projectName, lastSavedAt: savedAt }),
+  setProjectName: (projectName) => set({ projectName }),
+  setLastSavedAt: (lastSavedAt) => set({ lastSavedAt }),
   setMode: (mode) => set({ mode, pivotMode: false }),
   setEditSubMode: (editSubMode) => set({ editSubMode }),
   setPaintSubMode: (paintSubMode) => set({ paintSubMode }),
   setTransformMode: (transformMode) => set({ transformMode }),
+  setCameraView: (cameraView) => set({ cameraView }),
   setSnapEnabled: (snapEnabled) => set({ snapEnabled }),
+  toggleSnap: () => set((s) => ({ snapEnabled: !s.snapEnabled })),
   setSnapSize: (snapSize) => set({ snapSize }),
   setMirrorX: (mirrorX) => set({ mirrorX }),
+  setXrayVertices: (xrayVertices) => set({ xrayVertices }),
+  setNudgeStep: (nudgeStep) => set({ nudgeStep: Math.max(0.001, nudgeStep) }),
   setPivotMode: (pivotMode) => set({ pivotMode }),
   setActiveColor: (activeColor) => set({ activeColor }),
-
+  updateReferencePlane: (slot, patch) =>
+    set((state) => ({
+      referencePlanes: {
+        ...state.referencePlanes,
+        [slot]: { ...state.referencePlanes[slot], ...patch },
+      },
+    })),
+  setNodes: (nodes) => set({ nodes }),
   setSelectedId: (id) =>
     set({
       selectedId: id,
       selectedIds: id ? [id] : [],
       pivotMode: false,
     }),
-
   setSelectedIds: (ids) => {
     const unique = Array.from(new Set(ids));
     set({
@@ -89,7 +140,6 @@ export const useEditorStore = create<EditorState>((set) => ({
       pivotMode: false,
     });
   },
-
   toggleSelectedId: (id) =>
     set((state) => {
       const exists = state.selectedIds.includes(id);
@@ -102,8 +152,6 @@ export const useEditorStore = create<EditorState>((set) => ({
         pivotMode: false,
       };
     }),
-
   setSelectedTransform: (selectedTransform) => set({ selectedTransform }),
-  setNodes: (nodes) => set({ nodes }),
   setHistoryFlags: (canUndo, canRedo) => set({ canUndo, canRedo }),
 }));

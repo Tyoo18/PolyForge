@@ -1,9 +1,20 @@
 export type EditorMode = "OBJECT" | "EDIT" | "PAINT";
-export type EditSubMode = "VERTEX" | "FACE";
+export type EditSubMode = "VERTEX" | "EDGE" | "FACE";
 export type PaintSubMode = "FACE" | "OBJECT";
 export type TransformMode = "translate" | "rotate" | "scale";
-export type PrimitiveType = "box" | "cylinder" | "cone" | "plane";
+export type PrimitiveType = "box" | "cylinder" | "icosphere" | "cone" | "plane";
 export type BooleanOperation = "SUBTRACT" | "UNION" | "INTERSECT";
+export type CameraViewPreset = "PERSP" | "FRONT" | "SIDE" | "TOP";
+export type ReferenceSlot = "front" | "side";
+
+export interface ReferencePlaneConfig {
+  imageUrl: string | null;
+  opacity: number;
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  visible: boolean;
+}
 
 export interface SceneNodeData {
   id: string;
@@ -15,7 +26,7 @@ export interface SceneNodeData {
 
 export interface TransformValues {
   position: [number, number, number];
-  rotation: [number, number, number]; // in degrees for UI display
+  rotation: [number, number, number];
   scale: [number, number, number];
 }
 
@@ -27,10 +38,18 @@ export interface SerializedNode {
   position: [number, number, number];
   rotation: [number, number, number];
   scale: [number, number, number];
+  children: SerializedNode[];
   geometry?: {
     positions: number[];
     normals: number[];
     colors: number[];
   };
-  children: SerializedNode[];
+}
+
+export interface SavedProjectRecord {
+  id: string;
+  name: string;
+  updatedAt: number;
+  nodeCount: number;
+  nodes: SerializedNode[];
 }

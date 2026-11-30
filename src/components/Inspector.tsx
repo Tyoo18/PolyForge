@@ -1,8 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Crosshair,
   FlipHorizontal,
+  Eye,
+  EyeOff,
   Layers,
+  Sparkles,
   ArrowUpFromLine,
   Scissors,
   Combine,
@@ -11,13 +14,15 @@ import {
   Copy,
   Group,
   Ungroup,
+  ImagePlus,
+  Trash2,
 } from "lucide-react";
 import { useEditorStore } from "../store/useEditorStore";
 import { SceneManager } from "../engine/SceneManager";
 import { InteractionManager } from "../engine/InteractionManager";
 import { ColorManager } from "../engine/ColorManager";
 import { ScrubInput } from "./ScrubInput";
-import type { BooleanOperation } from "../types/editor";
+import type { BooleanOperation, ReferenceSlot } from "../types/editor";
 import * as THREE from "three";
 
 interface InspectorProps {
@@ -49,20 +54,28 @@ export function Inspector({
     editSubMode,
     paintSubMode,
     mirrorX,
+    xrayVertices,
+    nudgeStep,
     pivotMode,
     activeColor,
+    referencePlanes,
     selectedId,
     selectedIds,
     selectedTransform,
     setEditSubMode,
     setPaintSubMode,
     setMirrorX,
+    setXrayVertices,
+    setNudgeStep,
     setPivotMode,
     setActiveColor,
+    updateReferencePlane,
   } = useEditorStore();
 
   const [extrudeDist, setExtrudeDist] = useState("0.25");
   const [boolError, setBoolError] = useState<string | null>(null);
+  const frontFileRef = useRef<HTMLInputElement>(null);
+  const sideFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setBoolError(null);
@@ -117,6 +130,20 @@ export function Inspector({
     interactionManager.refreshHelpers();
   };
 
+  const handleUploadBlueprint = (slot: ReferenceSlot, file?: File) => {
+    if (!file || !sceneManager) return;
+    const url = URL.createObjectURL(file);
+    sceneManager.setReferenceImage(slot, url);
+  };
+
+  const handlePatchBlueprint = (
+    slot: ReferenceSlot,
+    patch: Partial<(typeof referencePlanes)[ReferenceSlot]>,
+  ) => {
+    updateReferencePlane(slot, patch);
+    sceneManager?.syncReferencePlanes();
+  };
+
   const selectedObj = sceneManager?.getObjectById(selectedId) || null;
   const isMeshSelected = selectedObj instanceof THREE.Mesh;
   const hasGroupSelected = selectedIds.some(
@@ -138,7 +165,7 @@ export function Inspector({
 
   return (
     <aside className="w-72 bg-zinc-950 border-l border-zinc-800 flex flex-col shrink-0 overflow-y-auto">
-      <div className="h-9 px-3 border-b border-zinc-800 flex items-center justify-between">
+      <div className="h-9 px-3 border-b border-zinc-800 flex items-center justify-between shrink-0">
         <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
           Inspector — {mode}
         </span>
@@ -270,6 +297,30 @@ export function Inspector({
           <p className="text-xs text-zinc-500">
             Select a mesh or group to inspect transforms.
           </p>
+        )}
+
+        {/* Keyboard Arrow Nudge Step */}
+        {selectedIds.length > 0 && (
+          <div className="pt-1 flex items-center justify-between gap-2">
+            <span className="text-[11px] text-zinc-400 shrink-0">
+              Arrow Nudge
+            </span>
+            <div className="flex items-center gap-1">
+              {[0.01, 0.05, 0.1].map((preset) => (
+                <button
+                  key={preset}
+                  onClick={() => setNudgeStep(preset)}
+                  className={`px-1.5 py-0.5 text-[10px] font-mono rounded-xs border ${
+                    Math.abs(nudgeStep - preset) < 1e-5
+                      ? "bg-orange-500/20 border-orange-500 text-orange-300"
+                      : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          </div>
         )}
       </div>
 
@@ -405,43 +456,116 @@ export function Inspector({
 
           {!isMeshSelected ? (
             <div className="p-2.5 bg-zinc-900 border border-zinc-800 rounded text-xs text-amber-300">
-              Select a single Mesh (not a Group) to edit vertices or faces.
+              Select a single Mesh (not a Group) to edit vertices, edges, or
+              faces.
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-2 gap-1 bg-zinc-900 p-0.5 border border-zinc-800 rounded">
-                {(["VERTEX", "FACE"] as const).map((sub) => (
+              {/* Vertex / Edge / Face Sub-mode Switcher */}
+              <div className="grid grid-cols-3 gap-1 bg-zinc-900 p-0.5 border border-zinc-800 rounded">
+                {(
+                  [
+                    { id: "VERTEX", label: "Vertex (1)" },
+                    { id: "EDGE", label: "Edge (2)" },
+                    { id: "FACE", label: "Face (3)" },
+                  ] as const
+                ).map((sub) => (
                   <button
-                    key={sub}
-                    onClick={() => setEditSubMode(sub)}
-                    className={`py-1 text-xs rounded-xs font-medium ${
-                      editSubMode === sub
+                    key={sub.id}
+                    onClick={() => setEditSubMode(sub.id)}
+                    className={`py-1 text-[11px] rounded-xs font-medium ${
+                      editSubMode === sub.id
                         ? "bg-orange-500 text-zinc-950 font-semibold"
                         : "text-zinc-400 hover:text-zinc-200"
                     }`}
                   >
-                    {sub === "VERTEX" ? "Vertices" : "Faces"}
+                    {sub.label}
                   </button>
                 ))}
               </div>
 
-              <button
-                onClick={() => setMirrorX(!mirrorX)}
-                className={`w-full flex items-center justify-between px-2.5 py-2 text-xs rounded border ${
-                  mirrorX
-                    ? "bg-sky-500/15 border-sky-500/60 text-sky-300"
-                    : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700"
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <FlipHorizontal className="w-3.5 h-3.5" />
-                  <span>Mirror X-Axis</span>
-                </span>
-                <span className="font-mono text-[10px]">
-                  {mirrorX ? "ON" : "OFF"}
-                </span>
-              </button>
+              {/* Symmetry & X-Ray Toggles */}
+              <div className="space-y-1.5">
+                <button
+                  onClick={() => setMirrorX(!mirrorX)}
+                  className={`w-full flex items-center justify-between px-2.5 py-2 text-xs rounded border ${
+                    mirrorX
+                      ? "bg-sky-500/15 border-sky-500/60 text-sky-300"
+                      : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700"
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <FlipHorizontal className="w-3.5 h-3.5" />
+                    <span>True Mirror X</span>
+                  </span>
+                  <span className="font-mono text-[10px]">
+                    {mirrorX ? "ON" : "OFF"}
+                  </span>
+                </button>
 
+                <button
+                  onClick={() => setXrayVertices(!xrayVertices)}
+                  title="Show or hide back-facing vertex & edge handles"
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs rounded border ${
+                    xrayVertices
+                      ? "bg-amber-500/15 border-amber-500/60 text-amber-300"
+                      : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700"
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>X-Ray Handles</span>
+                  </span>
+                  <span className="font-mono text-[10px]">
+                    {xrayVertices ? "ON" : "OFF"}
+                  </span>
+                </button>
+              </div>
+
+              {/* Clean Axis Loop Cuts */}
+              <div className="space-y-1.5 pt-1">
+                <div className="text-[11px] text-zinc-400">
+                  Loop Cut (Quad Grid)
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      {
+                        axis: "x",
+                        label: "Cut X",
+                        color: "text-red-400",
+                        tip: "Slice symmetrically along X",
+                      },
+                      {
+                        axis: "y",
+                        label: "Cut Y",
+                        color: "text-emerald-400",
+                        tip: "Slice horizontally along Y",
+                      },
+                      {
+                        axis: "z",
+                        label: "Cut Z",
+                        color: "text-sky-400",
+                        tip: "Slice depth-wise along Z",
+                      },
+                    ] as const
+                  ).map(({ axis, label, color, tip }) => (
+                    <button
+                      key={axis}
+                      onClick={() =>
+                        interactionManager?.sliceSelectedMeshAxis(axis)
+                      }
+                      title={tip}
+                      className="py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-mono text-zinc-200 rounded-xs flex items-center justify-center gap-1"
+                    >
+                      <span className={`font-bold ${color}`}>+</span>
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Extrude */}
               <div className="space-y-1.5 pt-1">
                 <div className="text-[11px] text-zinc-400">
                   Extrude Selected Face
@@ -469,13 +593,47 @@ export function Inspector({
                 </div>
               </div>
 
-              <button
-                onClick={() => interactionManager?.subdivideSelectedMesh()}
-                className="w-full flex items-center justify-center gap-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs py-2 rounded-xs"
-              >
-                <Layers className="w-3.5 h-3.5 text-orange-400" />
-                <span>Subdivide Mesh (1→4)</span>
-              </button>
+              {/* Subdivide: Flat vs Organic Smooth */}
+              <div className="space-y-1.5 pt-1">
+                <div className="text-[11px] text-zinc-400">Subdivide (1→4)</div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    onClick={() => interactionManager?.subdivideSelectedMesh()}
+                    title="Split faces 1→4 while keeping sharp corners"
+                    className="flex items-center justify-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs py-1.5 rounded-xs"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-zinc-400" />
+                    <span>Flat</span>
+                  </button>
+                  <button
+                    onClick={() =>
+                      interactionManager?.smoothSubdivideSelectedMesh()
+                    }
+                    title="Split faces 1→4 and round silhouettes organically"
+                    className="flex items-center justify-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs py-1.5 rounded-xs"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-orange-400" />
+                    <span>Smooth</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-2 bg-zinc-900/70 border border-zinc-800/80 rounded-xs text-[11px] text-zinc-400 space-y-1">
+                <div>
+                  <span className="text-zinc-200 font-mono">Hold Shift</span>:
+                  Auto-hide gizmo + Box/Multi-select
+                </div>
+                <div>
+                  <span className="text-zinc-200 font-mono">
+                    Arrows / Ctrl+↑↓
+                  </span>
+                  : Nudge X/Y / Z (Shift: fine)
+                </div>
+                <div>
+                  <span className="text-zinc-200 font-mono">G / R / S</span>:
+                  Move, Rotate, or Scale selection
+                </div>
+              </div>
             </>
           )}
         </div>
@@ -561,6 +719,125 @@ export function Inspector({
           )}
         </div>
       )}
+
+      {/* 6. ORTHOGRAPHIC REFERENCE BLUEPRINTS (Front & Side) */}
+      <div className="p-3 space-y-2.5">
+        <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+          Reference Blueprints
+        </div>
+
+        {[
+          { slot: "front" as const, label: "Front (XY)", ref: frontFileRef },
+          { slot: "side" as const, label: "Side (YZ)", ref: sideFileRef },
+        ].map(({ slot, label, ref }) => {
+          const cfg = referencePlanes[slot];
+          return (
+            <div
+              key={slot}
+              className="bg-zinc-900/70 border border-zinc-800 rounded-xs p-2 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="text-[11px] font-mono text-zinc-300">
+                  {label}
+                </span>
+
+                <input
+                  ref={ref}
+                  type="file"
+                  accept="image/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    handleUploadBlueprint(slot, e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
+                />
+
+                <div className="flex items-center gap-1">
+                  <button
+                    onClick={() => ref.current?.click()}
+                    className="flex items-center gap-1 px-2 py-1 bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 rounded-xs"
+                  >
+                    <ImagePlus className="w-3 h-3 text-orange-400" />
+                    <span>{cfg.imageUrl ? "Replace" : "Load"}</span>
+                  </button>
+
+                  {cfg.imageUrl && (
+                    <>
+                      <button
+                        onClick={() =>
+                          handlePatchBlueprint(slot, { visible: !cfg.visible })
+                        }
+                        title={
+                          cfg.visible ? "Hide Blueprint" : "Show Blueprint"
+                        }
+                        className="p-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xs"
+                      >
+                        {cfg.visible ? (
+                          <Eye className="w-3 h-3 text-sky-400" />
+                        ) : (
+                          <EyeOff className="w-3 h-3 text-zinc-500" />
+                        )}
+                      </button>
+                      <button
+                        onClick={() =>
+                          sceneManager?.setReferenceImage(slot, null)
+                        }
+                        title="Remove Blueprint"
+                        className="p-1 bg-zinc-800 hover:bg-red-950/70 text-zinc-400 hover:text-red-400 rounded-xs"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+
+              {cfg.imageUrl && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <ScrubInput
+                    label="Opac"
+                    labelColor="text-zinc-400"
+                    value={cfg.opacity}
+                    step={0.05}
+                    fineStep={0.01}
+                    min={0.05}
+                    onChange={(v) =>
+                      handlePatchBlueprint(slot, {
+                        opacity: Math.min(1, Math.max(0.05, v)),
+                      })
+                    }
+                  />
+                  <ScrubInput
+                    label="Size"
+                    labelColor="text-orange-400"
+                    value={cfg.scale}
+                    step={0.1}
+                    fineStep={0.02}
+                    min={0.2}
+                    onChange={(v) => handlePatchBlueprint(slot, { scale: v })}
+                  />
+                  <ScrubInput
+                    label="OffX"
+                    labelColor="text-red-400"
+                    value={cfg.offsetX}
+                    step={0.05}
+                    fineStep={0.01}
+                    onChange={(v) => handlePatchBlueprint(slot, { offsetX: v })}
+                  />
+                  <ScrubInput
+                    label="OffY"
+                    labelColor="text-emerald-400"
+                    value={cfg.offsetY}
+                    step={0.05}
+                    fineStep={0.01}
+                    onChange={(v) => handlePatchBlueprint(slot, { offsetY: v })}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
     </aside>
   );
 }

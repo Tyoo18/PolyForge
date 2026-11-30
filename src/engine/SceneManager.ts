@@ -1,9 +1,12 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type {
   BooleanOperation,
+  CameraViewPreset,
   PrimitiveType,
+  ReferenceSlot,
   SceneNodeData,
   SerializedNode,
   TransformMode,
@@ -14,7 +17,9 @@ import { GeometryEditor } from "./GeometryEditor";
 
 export class SceneManager {
   public scene: THREE.Scene;
-  public camera: THREE.PerspectiveCamera;
+  public perspCamera: THREE.PerspectiveCamera;
+  public orthoCamera: THREE.OrthographicCamera;
+  public camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
   public renderer: THREE.WebGLRenderer;
   public orbitControls: OrbitControls;
   public transformControls: TransformControls;
@@ -22,11 +27,23 @@ export class SceneManager {
   public helperGroup: THREE.Group;
 
   private container: HTMLElement;
+  private orthoFrustumSize = 4.2;
   private objectMap = new Map<string, THREE.Object3D>();
   private undoStack: string[] = [];
   private redoStack: string[] = [];
   private animationFrameId = 0;
   private onTransformEndCallback?: () => void;
+
+  // Orthographic Reference Blueprints (stored in helperGroup so excluded from .glb export)
+  private textureLoader = new THREE.TextureLoader();
+  private refMeshes: Record<ReferenceSlot, THREE.Mesh | null> = {
+    front: null,
+    side: null,
+  };
+  private refAspects: Record<ReferenceSlot, number> = {
+    front: 1,
+    side: 1,
+  };
 
   constructor(container: HTMLElement) {
     this.container = container;
@@ -35,11 +52,27 @@ export class SceneManager {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color("#141417");
 
-    // 2. Camera
+    // 2. Perspective & Orthographic Cameras
     const width = container.clientWidth || 800;
     const height = container.clientHeight || 600;
-    this.camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 1000);
-    this.camera.position.set(5, 4, 6);
+    const aspect = width / height;
+
+    this.perspCamera = new THREE.PerspectiveCamera(45, aspect, 0.1, 1000);
+    this.perspCamera.position.set(5, 4, 6);
+
+    const halfH = this.orthoFrustumSize * 0.5;
+    const halfW = halfH * aspect;
+    this.orthoCamera = new THREE.OrthographicCamera(
+      -halfW,
+      halfW,
+      halfH,
+      -halfH,
+      0.1,
+      1000,
+    );
+    this.orthoCamera.position.set(0, 1, 12);
+
+    this.camera = this.perspCamera;
 
     // 3. Renderer
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -78,7 +111,7 @@ export class SceneManager {
 
     // 7. OrbitControls
     this.orbitControls = new OrbitControls(
-      this.camera,
+      this.perspCamera,
       this.renderer.domElement,
     );
     this.orbitControls.enableDamping = true;
@@ -86,7 +119,7 @@ export class SceneManager {
 
     // 8. TransformControls
     this.transformControls = new TransformControls(
-      this.camera,
+      this.perspCamera,
       this.renderer.domElement,
     );
     const gizmo =
@@ -129,8 +162,19 @@ export class SceneManager {
     if (!this.container) return;
     const width = this.container.clientWidth;
     const height = this.container.clientHeight;
-    this.camera.aspect = width / height;
-    this.camera.updateProjectionMatrix();
+    const aspect = width / height;
+
+    this.perspCamera.aspect = aspect;
+    this.perspCamera.updateProjectionMatrix();
+
+    const halfH = this.orthoFrustumSize * 0.5;
+    const halfW = halfH * aspect;
+    this.orthoCamera.left = -halfW;
+    this.orthoCamera.right = halfW;
+    this.orthoCamera.top = halfH;
+    this.orthoCamera.bottom = -halfH;
+    this.orthoCamera.updateProjectionMatrix();
+
     this.renderer.setSize(width, height);
   };
 
@@ -143,12 +187,158 @@ export class SceneManager {
   public dispose() {
     cancelAnimationFrame(this.animationFrameId);
     window.removeEventListener("resize", this.handleResize);
+    this.clearReferenceImage("front");
+    this.clearReferenceImage("side");
     this.orbitControls.dispose();
     this.transformControls.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
     }
+  }
+
+  // --- Camera View Presets (Perspective vs True Orthographic Front/Side/Top) ---
+
+  public setCameraView(preset: CameraViewPreset) {
+    useEditorStore.getState().setCameraView(preset);
+
+    const focus = new THREE.Vector3(0, 0.9, 0);
+    const selectedObj = this.getObjectById(
+      useEditorStore.getState().selectedId,
+    );
+    if (selectedObj) {
+      selectedObj.updateWorldMatrix(true, true);
+      const box = new THREE.Box3().setFromObject(selectedObj);
+      if (!box.isEmpty()) {
+        box.getCenter(focus);
+      }
+    }
+
+    if (preset === "PERSP") {
+      this.camera = this.perspCamera;
+      this.orbitControls.object = this.perspCamera;
+      this.orbitControls.enableRotate = true;
+      this.orbitControls.mouseButtons = {
+        LEFT: THREE.MOUSE.ROTATE,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.PAN,
+      };
+      this.transformControls.camera = this.perspCamera;
+    } else {
+      this.camera = this.orthoCamera;
+      this.orthoCamera.zoom = 1;
+      this.orthoCamera.updateProjectionMatrix();
+
+      if (preset === "FRONT") {
+        this.orthoCamera.position.set(focus.x, focus.y, focus.z + 12);
+      } else if (preset === "SIDE") {
+        this.orthoCamera.position.set(focus.x + 12, focus.y, focus.z);
+      } else if (preset === "TOP") {
+        this.orthoCamera.position.set(focus.x, focus.y + 12, focus.z);
+      }
+
+      this.orbitControls.target.copy(focus);
+      this.orthoCamera.lookAt(focus);
+      this.orbitControls.object = this.orthoCamera;
+      this.orbitControls.enableRotate = false;
+      this.orbitControls.mouseButtons = {
+        LEFT: THREE.MOUSE.PAN,
+        MIDDLE: THREE.MOUSE.DOLLY,
+        RIGHT: THREE.MOUSE.PAN,
+      };
+      this.transformControls.camera = this.orthoCamera;
+    }
+
+    this.orbitControls.update();
+    this.syncReferencePlanes();
+  }
+
+  // --- Reference Image Blueprints (Front XY & Side YZ) ---
+
+  public setReferenceImage(slot: ReferenceSlot, imageUrl: string | null) {
+    this.clearReferenceImage(slot);
+    useEditorStore
+      .getState()
+      .updateReferencePlane(slot, { imageUrl, visible: true });
+
+    if (!imageUrl) return;
+
+    this.textureLoader.load(imageUrl, (texture) => {
+      texture.colorSpace = THREE.SRGBColorSpace;
+      const img = texture.image as
+        | { width?: number; height?: number }
+        | undefined;
+      const aspect =
+        img && img.width && img.height ? img.width / img.height : 1;
+      this.refAspects[slot] = aspect;
+
+      const cfg = useEditorStore.getState().referencePlanes[slot];
+      const geom = new THREE.PlaneGeometry(aspect * cfg.scale, cfg.scale);
+      const mat = new THREE.MeshBasicMaterial({
+        map: texture,
+        transparent: true,
+        opacity: cfg.opacity,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.name = `Reference_${slot}`;
+      mesh.renderOrder = -1;
+      this.helperGroup.add(mesh);
+      this.refMeshes[slot] = mesh;
+      this.syncReferencePlanes();
+    });
+  }
+
+  public clearReferenceImage(slot: ReferenceSlot) {
+    const existing = this.refMeshes[slot];
+    if (!existing) return;
+    existing.geometry.dispose();
+    const mat = existing.material as THREE.MeshBasicMaterial;
+    mat.map?.dispose();
+    mat.dispose();
+    this.helperGroup.remove(existing);
+    this.refMeshes[slot] = null;
+  }
+
+  public syncReferencePlanes() {
+    const { referencePlanes, cameraView } = useEditorStore.getState();
+
+    (["front", "side"] as const).forEach((slot) => {
+      const mesh = this.refMeshes[slot];
+      if (!mesh) return;
+
+      const cfg = referencePlanes[slot];
+      const aspect = this.refAspects[slot];
+
+      mesh.geometry.dispose();
+      mesh.geometry = new THREE.PlaneGeometry(aspect * cfg.scale, cfg.scale);
+
+      const mat = mesh.material as THREE.MeshBasicMaterial;
+      mat.opacity = cfg.opacity;
+
+      const baseY = cfg.scale * 0.5 + cfg.offsetY;
+      if (slot === "front") {
+        mesh.position.set(cfg.offsetX, baseY, -2.5);
+        mesh.rotation.set(0, 0, 0);
+      } else {
+        mesh.position.set(-2.5, baseY, cfg.offsetX);
+        mesh.rotation.set(0, Math.PI / 2, 0);
+      }
+
+      if (!cfg.visible) {
+        mesh.visible = false;
+      } else if (cameraView === "FRONT") {
+        mesh.visible = slot === "front";
+      } else if (cameraView === "SIDE") {
+        mesh.visible = slot === "side";
+      } else if (cameraView === "TOP") {
+        mesh.visible = false;
+      } else {
+        mesh.visible = true;
+      }
+    });
   }
 
   // --- Geometry & Primitive Factory ---
@@ -192,7 +382,10 @@ export class SceneManager {
         rawGeom = new THREE.BoxGeometry(1, 1, 1);
         break;
       case "cylinder":
-        rawGeom = new THREE.CylinderGeometry(0.5, 0.5, 1, 8);
+        rawGeom = new THREE.CylinderGeometry(0.5, 0.5, 1, 8, 3);
+        break;
+      case "icosphere":
+        rawGeom = new THREE.IcosahedronGeometry(0.5, 1);
         break;
       case "cone":
         rawGeom = new THREE.ConeGeometry(0.5, 1, 8);
@@ -246,6 +439,124 @@ export class SceneManager {
     if (!candidate) return this.assetRoot;
     if (candidate instanceof THREE.Group) return candidate;
     return candidate.parent || this.assetRoot;
+  }
+
+  // --- Import External .GLB / .GLTF into Scene ---
+
+  public async importGLB(file: File): Promise<boolean> {
+    const buffer = await file.arrayBuffer();
+    const loader = new GLTFLoader();
+
+    return new Promise((resolve) => {
+      loader.parse(
+        buffer,
+        "",
+        (gltf) => {
+          const baseName =
+            file.name.replace(/\.(glb|gltf)$/i, "").trim() ||
+            `Imported_${this.objectMap.size + 1}`;
+
+          const rootGroup = new THREE.Group();
+          const rootId = crypto.randomUUID();
+          rootGroup.userData.id = rootId;
+          rootGroup.name = baseName;
+
+          const extractMaterialColor = (
+            mat: THREE.Material | THREE.Material[],
+          ): THREE.Color => {
+            const first = Array.isArray(mat) ? mat[0] : mat;
+            if (
+              first &&
+              "color" in first &&
+              first.color instanceof THREE.Color
+            ) {
+              return first.color.clone();
+            }
+            return new THREE.Color("#e4e4e7");
+          };
+
+          const ingestNode = (
+            src: THREE.Object3D,
+            destParent: THREE.Object3D,
+          ) => {
+            if (src instanceof THREE.Mesh && src.geometry) {
+              const rawPos = src.geometry.getAttribute("position");
+              if (!rawPos || rawPos.count === 0) return;
+
+              const geom = src.geometry.index
+                ? src.geometry.toNonIndexed()
+                : src.geometry.clone();
+              geom.computeVertexNormals();
+
+              const pos = geom.getAttribute("position");
+              if (!geom.getAttribute("color")) {
+                const matColor = extractMaterialColor(src.material);
+                const colors = new Float32Array(pos.count * 3);
+                for (let i = 0; i < pos.count; i++) {
+                  colors[i * 3] = matColor.r;
+                  colors[i * 3 + 1] = matColor.g;
+                  colors[i * 3 + 2] = matColor.b;
+                }
+                geom.setAttribute(
+                  "color",
+                  new THREE.BufferAttribute(colors, 3),
+                );
+              }
+
+              const mesh = new THREE.Mesh(geom, this.createMaterial());
+              mesh.castShadow = true;
+              mesh.receiveShadow = true;
+              mesh.name = src.name || `Mesh_${this.objectMap.size + 1}`;
+              mesh.visible = src.visible;
+              mesh.position.copy(src.position);
+              mesh.rotation.copy(src.rotation);
+              mesh.scale.copy(src.scale);
+
+              const id = crypto.randomUUID();
+              mesh.userData.id = id;
+              destParent.add(mesh);
+              this.objectMap.set(id, mesh);
+              return;
+            }
+
+            const grp = new THREE.Group();
+            grp.name = src.name || `Group_${this.objectMap.size + 1}`;
+            grp.visible = src.visible;
+            grp.position.copy(src.position);
+            grp.rotation.copy(src.rotation);
+            grp.scale.copy(src.scale);
+
+            const id = crypto.randomUUID();
+            grp.userData.id = id;
+            destParent.add(grp);
+            this.objectMap.set(id, grp);
+
+            for (const child of src.children) {
+              ingestNode(child, grp);
+            }
+          };
+
+          for (const child of gltf.scene.children) {
+            ingestNode(child, rootGroup);
+          }
+
+          if (rootGroup.children.length === 0) {
+            resolve(false);
+            return;
+          }
+
+          this.assetRoot.add(rootGroup);
+          this.objectMap.set(rootId, rootGroup);
+
+          useEditorStore.getState().setMode("OBJECT");
+          this.selectObject(rootId);
+          this.syncOutliner();
+          this.pushHistory();
+          resolve(true);
+        },
+        () => resolve(false),
+      );
+    });
   }
 
   // --- Selection, Multi-Select, Duplicate, Group, Ungroup, Align & Boolean ---
@@ -395,10 +706,6 @@ export class SceneManager {
     this.pushHistory();
   }
 
-  /**
-   * Releases all children of selected THREE.Group(s) back to the group's parent
-   * while preserving their world transforms, then deletes the empty group(s).
-   */
   public ungroupSelected() {
     const targets = this.getTopLevelSelectedObjects();
     const groups = targets.filter(
@@ -433,9 +740,6 @@ export class SceneManager {
     this.pushHistory();
   }
 
-  /**
-   * Figma-style bounding-box alignment across X, Y, or Z for 2+ selected objects.
-   */
   public alignSelected(axis: "x" | "y" | "z", edge: "MIN" | "CENTER" | "MAX") {
     const targets = this.getTopLevelSelectedObjects();
     if (targets.length < 2) return;
@@ -704,7 +1008,51 @@ export class SceneManager {
     useEditorStore.getState().setNodes(buildTree(this.assetRoot));
   }
 
-  // --- Undo / Redo Snapshot Stack ---
+  // --- Project Serialization, New Scene & Undo/Redo Stack ---
+
+  public getSerializedScene(): SerializedNode[] {
+    return this.serializeTree(this.assetRoot);
+  }
+
+  public loadSerializedScene(nodes: SerializedNode[], resetHistory = true) {
+    this.transformControls.detach();
+    while (this.assetRoot.children.length > 0) {
+      const child = this.assetRoot.children[0];
+      child.traverse((c) => {
+        if (c instanceof THREE.Mesh) c.geometry.dispose();
+      });
+      this.assetRoot.remove(child);
+    }
+    this.objectMap.clear();
+
+    this.restoreTree(nodes, this.assetRoot);
+    this.syncOutliner();
+
+    if (resetHistory) {
+      useEditorStore.getState().setMode("OBJECT");
+      this.selectObject(null);
+      this.undoStack = [];
+      this.redoStack = [];
+      this.pushHistory();
+    } else {
+      const validIds = useEditorStore
+        .getState()
+        .selectedIds.filter((id) => this.objectMap.has(id));
+      this.selectMultiple(validIds);
+      this.updateHistoryFlags();
+    }
+  }
+
+  public newScene() {
+    this.loadSerializedScene([], true);
+    useEditorStore
+      .getState()
+      .setProjectInfo(crypto.randomUUID(), "Untitled_Asset", null);
+    this.addPrimitive("box");
+    this.undoStack = [];
+    this.redoStack = [];
+    this.pushHistory();
+  }
 
   private serializeTree(parent: THREE.Object3D): SerializedNode[] {
     const list: SerializedNode[] = [];
@@ -807,25 +1155,8 @@ export class SceneManager {
   }
 
   private loadSnapshot(json: string) {
-    this.transformControls.detach();
-    while (this.assetRoot.children.length > 0) {
-      const child = this.assetRoot.children[0];
-      child.traverse((c) => {
-        if (c instanceof THREE.Mesh) c.geometry.dispose();
-      });
-      this.assetRoot.remove(child);
-    }
-    this.objectMap.clear();
-
     const parsed: SerializedNode[] = JSON.parse(json);
-    this.restoreTree(parsed, this.assetRoot);
-    this.syncOutliner();
-
-    const validIds = useEditorStore
-      .getState()
-      .selectedIds.filter((id) => this.objectMap.has(id));
-    this.selectMultiple(validIds);
-    this.updateHistoryFlags();
+    this.loadSerializedScene(parsed, false);
   }
 
   private updateHistoryFlags() {
