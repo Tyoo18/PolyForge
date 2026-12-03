@@ -30,6 +30,9 @@ export function App() {
     snapSize,
     mirrorX,
     xrayVertices,
+    proportionalEnabled,
+    proportionalRadius,
+    proportionalFalloff,
     nudgeStep,
     pivotMode,
     selectedId,
@@ -39,6 +42,8 @@ export function App() {
     setMode,
     setEditSubMode,
     setTransformMode,
+    setProportionalEnabled,
+    setProportionalRadius,
   } = useEditorStore();
 
   const handleEngineReady = useCallback(
@@ -94,6 +99,9 @@ export function App() {
     transformMode,
     mirrorX,
     xrayVertices,
+    proportionalEnabled,
+    proportionalRadius,
+    proportionalFalloff,
     pivotMode,
     selectedId,
     selectedIds,
@@ -101,10 +109,37 @@ export function App() {
     interactionManager,
   ]);
 
+  // Re-apply snap settings when toggling snap, changing grid size, or switching Object/Edit mode
   useEffect(() => {
     if (!sceneManager) return;
     sceneManager.applySnapSettings();
-  }, [snapEnabled, snapSize, sceneManager]);
+  }, [mode, snapEnabled, snapSize, sceneManager]);
+
+  // Alt + Scroll adjusts Proportional Editing radius without zooming the camera
+  useEffect(() => {
+    const onWheel = (e: WheelEvent) => {
+      if (!e.altKey || mode !== "EDIT" || !proportionalEnabled) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.shiftKey ? 0.01 : 0.05;
+      const delta = e.deltaY < 0 ? step : -step;
+      setProportionalRadius(proportionalRadius + delta);
+      interactionManager?.refreshHelpers();
+    };
+
+    window.addEventListener("wheel", onWheel, {
+      capture: true,
+      passive: false,
+    });
+    return () =>
+      window.removeEventListener("wheel", onWheel, { capture: true });
+  }, [
+    mode,
+    proportionalEnabled,
+    proportionalRadius,
+    setProportionalRadius,
+    interactionManager,
+  ]);
 
   // Auto-hide 3D gizmo while holding Shift so clicks/drags never collide with gizmo arrows
   useEffect(() => {
@@ -203,6 +238,13 @@ export function App() {
         return;
       }
 
+      // Toggle Proportional Editing in Edit Mode (O)
+      if (!isMod && mode === "EDIT" && key === "o") {
+        e.preventDefault();
+        setProportionalEnabled(!proportionalEnabled);
+        return;
+      }
+
       // Camera View Presets (Numpad 0/1/3/7, or 0 in any mode, and 1/3/7 outside Edit mode)
       if (!isMod) {
         if (e.code === "Numpad0" || key === "0") {
@@ -294,6 +336,7 @@ export function App() {
     projectId,
     projectName,
     mode,
+    proportionalEnabled,
     nudgeStep,
     selectedIds,
     sceneManager,
@@ -302,6 +345,7 @@ export function App() {
     setMode,
     setEditSubMode,
     setTransformMode,
+    setProportionalEnabled,
   ]);
 
   return (

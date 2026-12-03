@@ -16,6 +16,7 @@ import {
   Ungroup,
   ImagePlus,
   Trash2,
+  CircleDot,
 } from "lucide-react";
 import { useEditorStore } from "../store/useEditorStore";
 import { SceneManager } from "../engine/SceneManager";
@@ -70,6 +71,12 @@ export function Inspector({
     setPivotMode,
     setActiveColor,
     updateReferencePlane,
+    proportionalEnabled,
+    setProportionalEnabled,
+    proportionalRadius,
+    setProportionalRadius,
+    proportionalFalloff,
+    setProportionalFalloff,
   } = useEditorStore();
 
   const [extrudeDist, setExtrudeDist] = useState("0.25");
@@ -520,6 +527,63 @@ export function Inspector({
                     {xrayVertices ? "ON" : "OFF"}
                   </span>
                 </button>
+              </div>
+
+              {/* Proportional Editing (Soft Selection) */}
+              <div className="space-y-1.5 pt-0.5">
+                <button
+                  onClick={() => setProportionalEnabled(!proportionalEnabled)}
+                  title="Soft-pull neighboring vertices within radius (Hotkey: O)"
+                  className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs rounded border ${
+                    proportionalEnabled
+                      ? "bg-orange-500/15 border-orange-500/60 text-orange-300"
+                      : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700"
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    <CircleDot className="w-3.5 h-3.5" />
+                    <span>Proportional (O)</span>
+                  </span>
+                  <span className="font-mono text-[10px]">
+                    {proportionalEnabled ? "ON" : "OFF"}
+                  </span>
+                </button>
+
+                {proportionalEnabled && (
+                  <div className="p-2 bg-zinc-900/80 border border-zinc-800 rounded-xs space-y-2">
+                    <ScrubInput
+                      label="Radius"
+                      labelColor="text-orange-400"
+                      value={proportionalRadius}
+                      step={0.05}
+                      fineStep={0.01}
+                      min={0.05}
+                      onChange={(v) => setProportionalRadius(v)}
+                    />
+
+                    <div className="grid grid-cols-3 gap-1">
+                      {(
+                        [
+                          { id: "SMOOTH", label: "Smooth" },
+                          { id: "LINEAR", label: "Linear" },
+                          { id: "SHARP", label: "Sharp" },
+                        ] as const
+                      ).map((curve) => (
+                        <button
+                          key={curve.id}
+                          onClick={() => setProportionalFalloff(curve.id)}
+                          className={`py-1 text-[10px] font-mono rounded-xs border ${
+                            proportionalFalloff === curve.id
+                              ? "bg-orange-500/20 border-orange-500 text-orange-300"
+                              : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                          }`}
+                        >
+                          {curve.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Clean Axis Loop Cuts */}

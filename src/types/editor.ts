@@ -6,6 +6,7 @@ export type PrimitiveType = "box" | "cylinder" | "icosphere" | "cone" | "plane";
 export type BooleanOperation = "SUBTRACT" | "UNION" | "INTERSECT";
 export type CameraViewPreset = "PERSP" | "FRONT" | "SIDE" | "TOP";
 export type ReferenceSlot = "front" | "side";
+export type ProportionalFalloff = "SMOOTH" | "LINEAR" | "SHARP";
 
 export interface ReferencePlaneConfig {
   imageUrl: string | null;

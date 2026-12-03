@@ -837,15 +837,23 @@ export class SceneManager {
   }
 
   public applySnapSettings() {
-    const { snapEnabled, snapSize } = useEditorStore.getState();
-    if (snapEnabled) {
-      this.transformControls.setTranslationSnap(snapSize);
-      this.transformControls.setRotationSnap(THREE.MathUtils.degToRad(15));
-      this.transformControls.setScaleSnap(snapSize);
-    } else {
+    const { mode, snapEnabled, snapSize } = useEditorStore.getState();
+    if (!snapEnabled) {
       this.transformControls.setTranslationSnap(null);
       this.transformControls.setRotationSnap(null);
       this.transformControls.setScaleSnap(null);
+      return;
+    }
+
+    if (mode === "EDIT") {
+      const fineSnap = Math.min(snapSize, 0.01);
+      this.transformControls.setTranslationSnap(fineSnap);
+      this.transformControls.setRotationSnap(THREE.MathUtils.degToRad(5));
+      this.transformControls.setScaleSnap(fineSnap);
+    } else {
+      this.transformControls.setTranslationSnap(snapSize);
+      this.transformControls.setRotationSnap(THREE.MathUtils.degToRad(15));
+      this.transformControls.setScaleSnap(snapSize);
     }
   }
 

@@ -7,6 +7,7 @@ import type {
   CameraViewPreset,
   ReferenceSlot,
   ReferencePlaneConfig,
+  ProportionalFalloff,
   SceneNodeData,
   TransformValues,
 } from "../types/editor";
@@ -25,6 +26,9 @@ interface EditorState {
   snapSize: number;
   mirrorX: boolean;
   xrayVertices: boolean;
+  proportionalEnabled: boolean;
+  proportionalRadius: number;
+  proportionalFalloff: ProportionalFalloff;
   nudgeStep: number;
   pivotMode: boolean;
   activeColor: string;
@@ -49,6 +53,9 @@ interface EditorState {
   setSnapSize: (size: number) => void;
   setMirrorX: (mirror: boolean) => void;
   setXrayVertices: (xray: boolean) => void;
+  setProportionalEnabled: (enabled: boolean) => void;
+  setProportionalRadius: (radius: number) => void;
+  setProportionalFalloff: (falloff: ProportionalFalloff) => void;
   setNudgeStep: (step: number) => void;
   setPivotMode: (pivot: boolean) => void;
   setActiveColor: (color: string) => void;
@@ -87,6 +94,9 @@ export const useEditorStore = create<EditorState>((set) => ({
   snapSize: 0.25,
   mirrorX: true,
   xrayVertices: false,
+  proportionalEnabled: false,
+  proportionalRadius: 0.6,
+  proportionalFalloff: "SMOOTH",
   nudgeStep: 0.05,
   pivotMode: false,
   activeColor: "#f97316",
@@ -115,6 +125,15 @@ export const useEditorStore = create<EditorState>((set) => ({
   setSnapSize: (snapSize) => set({ snapSize }),
   setMirrorX: (mirrorX) => set({ mirrorX }),
   setXrayVertices: (xrayVertices) => set({ xrayVertices }),
+  setProportionalEnabled: (proportionalEnabled) => set({ proportionalEnabled }),
+  setProportionalRadius: (proportionalRadius) =>
+    set({
+      proportionalRadius: Math.min(
+        5,
+        Math.max(0.05, Math.round(proportionalRadius * 1000) / 1000),
+      ),
+    }),
+  setProportionalFalloff: (proportionalFalloff) => set({ proportionalFalloff }),
   setNudgeStep: (nudgeStep) => set({ nudgeStep: Math.max(0.001, nudgeStep) }),
   setPivotMode: (pivotMode) => set({ pivotMode }),
   setActiveColor: (activeColor) => set({ activeColor }),

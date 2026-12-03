@@ -6,7 +6,8 @@ import {
   ADDITION,
   INTERSECTION,
 } from "three-bvh-csg";
-import type { BooleanOperation } from "../types/editor";
+import type { BooleanOperation, ProportionalFalloff } from "../types/editor";
+import { useEditorStore } from "../store/useEditorStore";
 
 export interface QuadEdge {
   a: THREE.Vector3;
@@ -147,7 +148,7 @@ export class GeometryEditor {
       if (entry.tris.length === 2) {
         const n1 = tris[entry.tris[0]].normal;
         const n2 = tris[entry.tris[1]].normal;
-        const coplanar = n1.dot(n2) > 0.995;
+        const coplanar = n1.dot(n2) > 0.85;
         if (coplanar && entry.isLongest[0] && entry.isLongest[1]) {
           continue; // Skip internal quad diagonal
         }
@@ -189,7 +190,7 @@ export class GeometryEditor {
 
     for (let i = 0; i < tris.length; i++) {
       if (i === faceIndex) continue;
-      if (tris[i].normal.dot(target.normal) <= 0.995) continue;
+      if (tris[i].normal.dot(target.normal) <= 0.85) continue;
       const otherEdges = [
         eKey(tris[i].verts[0], tris[i].verts[1]),
         eKey(tris[i].verts[1], tris[i].verts[2]),
@@ -202,12 +203,130 @@ export class GeometryEditor {
     return [faceIndex];
   }
 
+  public static symmetrizeQuadDiagonals(mesh: THREE.Mesh) {
+    const tris = this.readTriangles(mesh.geometry);
+    if (tris.length < 2) return;
+
+    const edgeUse = new Map<
+      string,
+      { triIdx: number; edgeIdx: number; isLongest: boolean }[]
+    >();
+
+    tris.forEach((tri, tIdx) => {
+      const pairs: [THREE.Vector3, THREE.Vector3][] = [
+        [tri.verts[0], tri.verts[1]],
+        [tri.verts[1], tri.verts[2]],
+        [tri.verts[2], tri.verts[0]],
+      ];
+      const lengths = pairs.map(([p, q]) => p.distanceTo(q));
+      const maxLen = Math.max(...lengths);
+
+      pairs.forEach(([a, b], edgeIdx) => {
+        const k = eKey(a, b);
+        const isLongest = lengths[edgeIdx] >= maxLen - 1e-4;
+        const list = edgeUse.get(k);
+        if (!list) {
+          edgeUse.set(k, [{ triIdx: tIdx, edgeIdx, isLongest }]);
+        } else {
+          list.push({ triIdx: tIdx, edgeIdx, isLongest });
+        }
+      });
+    });
+
+    const consumed = new Set<number>();
+    const nextTris: TriRecord[] = [];
+    let changed = false;
+
+    for (const entries of edgeUse.values()) {
+      if (entries.length !== 2) continue;
+      const [e0, e1] = entries;
+      if (consumed.has(e0.triIdx) || consumed.has(e1.triIdx)) continue;
+      if (!e0.isLongest || !e1.isLongest) continue;
+
+      const t0 = tris[e0.triIdx];
+      const t1 = tris[e1.triIdx];
+      if (t0.normal.dot(t1.normal) <= 0.75) continue;
+
+      consumed.add(e0.triIdx);
+      consumed.add(e1.triIdx);
+
+      const i0A = e0.edgeIdx;
+      const i0B = (e0.edgeIdx + 1) % 3;
+      const i0Opp = (e0.edgeIdx + 2) % 3;
+      const i1Opp = (e1.edgeIdx + 2) % 3;
+
+      const q0 = t0.verts[i0A].clone();
+      const q1 = t1.verts[i1Opp].clone();
+      const q2 = t0.verts[i0B].clone();
+      const q3 = t0.verts[i0Opp].clone();
+
+      const c0 = t0.colors[i0A].clone();
+      const c1 = t1.colors[i1Opp].clone();
+      const c2 = t0.colors[i0B].clone();
+      const c3 = t0.colors[i0Opp].clone();
+
+      const cx = (q0.x + q1.x + q2.x + q3.x) * 0.25;
+
+      const diagA = new THREE.Vector3().subVectors(q2, q0);
+      const diagB = new THREE.Vector3().subVectors(q3, q1);
+      const slant = (d: THREE.Vector3) =>
+        Math.abs(d.y) > 1e-3 ? d.x * d.y : d.x * d.z;
+
+      let useDiagB = false;
+      if (cx > 1e-4) {
+        if (slant(diagA) < -1e-6 && slant(diagB) > 1e-6) useDiagB = true;
+      } else if (cx < -1e-4) {
+        if (slant(diagA) > 1e-6 && slant(diagB) < -1e-6) useDiagB = true;
+      }
+
+      if (useDiagB) {
+        changed = true;
+        nextTris.push(
+          {
+            verts: [q1.clone(), q2.clone(), q3.clone()],
+            colors: [c1.clone(), c2.clone(), c3.clone()],
+            normal: new THREE.Vector3(),
+          },
+          {
+            verts: [q1.clone(), q3.clone(), q0.clone()],
+            colors: [c1.clone(), c3.clone(), c0.clone()],
+            normal: new THREE.Vector3(),
+          },
+        );
+      } else {
+        nextTris.push(t0, t1);
+      }
+    }
+
+    if (!changed) return;
+
+    for (let i = 0; i < tris.length; i++) {
+      if (!consumed.has(i)) {
+        nextTris.push(tris[i]);
+      }
+    }
+
+    this.writeTriangles(mesh.geometry, nextTris);
+  }
+
+  private static evalFalloff(t: number, curve: ProportionalFalloff): number {
+    if (curve === "LINEAR") return t;
+    if (curve === "SHARP") return t * t;
+    return t * t * (3 - 2 * t);
+  }
+
   public static transformWeldedPoints(
     mesh: THREE.Mesh,
     targetPoints: THREE.Vector3[],
     localDelta: THREE.Matrix4,
     mirrorX: boolean,
+    basePositions?: Float32Array,
   ) {
+    if (targetPoints.length === 0) return;
+
+    const { proportionalEnabled, proportionalRadius, proportionalFalloff } =
+      useEditorStore.getState();
+
     const pos = mesh.geometry.getAttribute("position");
     const flipX = new THREE.Matrix4().makeScale(-1, 1, 1);
     const mirroredDelta = new THREE.Matrix4()
@@ -215,48 +334,116 @@ export class GeometryEditor {
       .multiply(flipX);
 
     const v = new THREE.Vector3();
-    for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i);
-
-      let matchedPrimary = false;
-      let isCenterLine = false;
-
-      for (const pt of targetPoints) {
-        if (v.distanceTo(pt) < 1e-4) {
-          matchedPrimary = true;
-          if (Math.abs(pt.x) <= 1e-4) isCenterLine = true;
-          break;
-        }
+    const readBase = (idx: number, out: THREE.Vector3) => {
+      if (basePositions && basePositions.length >= (idx + 1) * 3) {
+        out.set(
+          basePositions[idx * 3],
+          basePositions[idx * 3 + 1],
+          basePositions[idx * 3 + 2],
+        );
+      } else {
+        out.fromBufferAttribute(pos, idx);
       }
+    };
 
-      if (matchedPrimary) {
-        v.applyMatrix4(localDelta);
+    if (proportionalEnabled && proportionalRadius > 1e-5) {
+      const mirroredTargets = mirrorX
+        ? targetPoints
+            .filter((pt) => Math.abs(pt.x) > 1e-4)
+            .map((pt) => new THREE.Vector3(-pt.x, pt.y, pt.z))
+        : [];
+
+      for (let i = 0; i < pos.count; i++) {
+        readBase(i, v);
+        const isCenterLine = Math.abs(v.x) <= 1e-4;
+
+        let minPrimaryDist = Infinity;
+        for (const pt of targetPoints) {
+          const d = v.distanceTo(pt);
+          if (d < minPrimaryDist) minPrimaryDist = d;
+        }
+
+        let minMirrorDist = Infinity;
+        for (const mpt of mirroredTargets) {
+          const d = v.distanceTo(mpt);
+          if (d < minMirrorDist) minMirrorDist = d;
+        }
+
+        const closestDist = Math.min(minPrimaryDist, minMirrorDist);
+        if (closestDist >= proportionalRadius) {
+          pos.setXYZ(i, v.x, v.y, v.z);
+          continue;
+        }
+
+        const t = Math.max(
+          0,
+          Math.min(1, 1 - closestDist / proportionalRadius),
+        );
+        const weight = this.evalFalloff(t, proportionalFalloff);
+
+        const useMirroredDelta =
+          mirrorX && !isCenterLine && minMirrorDist < minPrimaryDist - 1e-6;
+        const deltaMatrix = useMirroredDelta ? mirroredDelta : localDelta;
+
+        const targetPos = v.clone().applyMatrix4(deltaMatrix);
+        v.lerp(targetPos, weight);
+
         if (mirrorX && isCenterLine) {
           v.x = 0;
         }
         pos.setXYZ(i, v.x, v.y, v.z);
-        continue;
       }
+    } else {
+      for (let i = 0; i < pos.count; i++) {
+        readBase(i, v);
 
-      if (mirrorX && Math.abs(v.x) > 1e-4) {
-        const matchedMirror = targetPoints.some(
-          (pt) =>
-            Math.abs(pt.x) > 1e-4 &&
-            Math.abs(v.x - -pt.x) < 1e-4 &&
-            Math.abs(v.y - pt.y) < 1e-4 &&
-            Math.abs(v.z - pt.z) < 1e-4,
-        );
-        if (matchedMirror) {
-          v.applyMatrix4(mirroredDelta);
-          pos.setXYZ(i, v.x, v.y, v.z);
+        let matchedPrimary = false;
+        let isCenterLine = false;
+
+        for (const pt of targetPoints) {
+          if (v.distanceTo(pt) < 1e-4) {
+            matchedPrimary = true;
+            if (Math.abs(pt.x) <= 1e-4) isCenterLine = true;
+            break;
+          }
         }
+
+        if (matchedPrimary) {
+          v.applyMatrix4(localDelta);
+          if (mirrorX && isCenterLine) {
+            v.x = 0;
+          }
+          pos.setXYZ(i, v.x, v.y, v.z);
+          continue;
+        }
+
+        if (mirrorX && Math.abs(v.x) > 1e-4) {
+          const matchedMirror = targetPoints.some(
+            (pt) =>
+              Math.abs(pt.x) > 1e-4 &&
+              Math.abs(v.x - -pt.x) < 1e-4 &&
+              Math.abs(v.y - pt.y) < 1e-4 &&
+              Math.abs(v.z - pt.z) < 1e-4,
+          );
+          if (matchedMirror) {
+            v.applyMatrix4(mirroredDelta);
+            pos.setXYZ(i, v.x, v.y, v.z);
+            continue;
+          }
+        }
+
+        pos.setXYZ(i, v.x, v.y, v.z);
       }
     }
 
     pos.needsUpdate = true;
-    mesh.geometry.computeVertexNormals();
-    mesh.geometry.computeBoundingBox();
-    mesh.geometry.computeBoundingSphere();
+    if (mirrorX && !basePositions) {
+      this.symmetrizeQuadDiagonals(mesh);
+    } else {
+      mesh.geometry.computeVertexNormals();
+      mesh.geometry.computeBoundingBox();
+      mesh.geometry.computeBoundingSphere();
+    }
   }
 
   public static shiftPivot(obj: THREE.Object3D, newWorldPivot: THREE.Vector3) {
@@ -368,6 +555,7 @@ export class GeometryEditor {
     }
 
     this.writeTriangles(mesh.geometry, nextTris);
+    if (mirrorX) this.symmetrizeQuadDiagonals(mesh);
   }
 
   public static extrudeFaces(
@@ -412,7 +600,6 @@ export class GeometryEditor {
       }
     }
 
-    // Group selected triangles into connected components so mirrored left/right sides extrude along their own normals
     const visited = new Set<number>();
     const components: number[][] = [];
 
@@ -465,7 +652,6 @@ export class GeometryEditor {
       avgNormal.normalize();
       const offsetVec = avgNormal.clone().multiplyScalar(distance);
 
-      // Find outer boundary directed edges of this component
       const edgeCounts = new Map<
         string,
         {
@@ -501,7 +687,6 @@ export class GeometryEditor {
         }
       }
 
-      // Add extruded top cap triangles
       for (const idx of comp) {
         const t = tris[idx];
         const topV: [THREE.Vector3, THREE.Vector3, THREE.Vector3] = [
@@ -526,7 +711,6 @@ export class GeometryEditor {
         });
       }
 
-      // Stitch side walls along boundary edges
       for (const edge of edgeCounts.values()) {
         if (edge.count !== 1) continue;
         const b0 = edge.a.clone();
@@ -604,12 +788,9 @@ export class GeometryEditor {
     }
 
     this.writeTriangles(mesh.geometry, nextTris);
+    if (mirrorX) this.symmetrizeQuadDiagonals(mesh);
   }
 
-  /**
-   * Organic Low-Poly Smooth Subdivide (1->4 split with topological quad-edge averaging).
-   * Rounds silhouettes while keeping flatShading facets crisp and Mirror-X centerline welded.
-   */
   public static smoothSubdivideMesh(mesh: THREE.Mesh, mirrorX: boolean) {
     const tris = this.readTriangles(mesh.geometry);
     if (tris.length === 0) return;
@@ -630,7 +811,6 @@ export class GeometryEditor {
       t.verts.forEach(registerVert);
     }
 
-    // Build adjacency from true quad/poly edges (ignoring coplanar internal quad diagonals)
     const quadEdges = this.getUniqueQuadEdges(mesh.geometry);
     for (const edge of quadEdges) {
       const ka = registerVert(edge.a);
@@ -641,7 +821,6 @@ export class GeometryEditor {
       }
     }
 
-    // Fallback to triangle edges if a mesh had isolated non-quad edges
     for (const t of tris) {
       const keys = t.verts.map(vKey);
       for (let i = 0; i < 3; i++) {
@@ -666,7 +845,6 @@ export class GeometryEditor {
       }
       avg.divideScalar(nbrKeys.size);
 
-      // Balanced weight: rounds corners organically without over-shrinking volume
       const next = orig.clone().multiplyScalar(0.55).addScaledVector(avg, 0.45);
       if (mirrorX && Math.abs(orig.x) <= 1e-4) {
         next.x = 0;
@@ -739,6 +917,7 @@ export class GeometryEditor {
     }
 
     this.writeTriangles(mesh.geometry, nextTris);
+    if (mirrorX) this.symmetrizeQuadDiagonals(mesh);
   }
 
   public static booleanOperation(
@@ -790,7 +969,6 @@ export class GeometryEditor {
       const posAttr = outGeom.getAttribute("position");
       if (!posAttr || posAttr.count === 0) return null;
 
-      // Preserve base mesh primary color on resulting CSG geometry
       const srcCol = meshA.geometry.getAttribute("color");
       const baseColor = srcCol
         ? new THREE.Color().fromBufferAttribute(srcCol, 0)
