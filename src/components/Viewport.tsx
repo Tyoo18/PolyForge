@@ -20,6 +20,8 @@ export function Viewport({ onEngineReady }: ViewportProps) {
   const smRef = useRef<SceneManager | null>(null);
   const imRef = useRef<InteractionManager | null>(null);
   const cameraView = useEditorStore((s) => s.cameraView);
+  const mode = useEditorStore((s) => s.mode);
+  const editMeasurement = useEditorStore((s) => s.editMeasurement);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -45,6 +47,25 @@ export function Viewport({ onEngineReady }: ViewportProps) {
     <div className="relative flex-1 h-full bg-zinc-900 overflow-hidden select-none">
       <div ref={containerRef} className="w-full h-full" />
 
+      {/* Live Angle & Length Measurement HUD (Top-Left in Edit Mode) */}
+      {mode === "EDIT" && editMeasurement && (
+        <div className="pointer-events-none absolute top-3 left-3 bg-zinc-950/90 border border-orange-500/60 px-3 py-1.5 rounded z-20 font-mono">
+          <div className="flex items-center gap-2 text-xs">
+            <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 bg-orange-500/20 text-orange-300 rounded-xs font-semibold">
+              {editMeasurement.label}
+            </span>
+            <span className="text-zinc-100 font-semibold">
+              {editMeasurement.value}
+            </span>
+          </div>
+          {editMeasurement.subtext && (
+            <div className="text-[10px] text-zinc-400 mt-0.5">
+              {editMeasurement.subtext}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Camera View Presets HUD (Top-Right) */}
       <div className="absolute top-3 right-3 flex items-center gap-1 bg-zinc-950/90 border border-zinc-800 p-1 rounded z-20">
         {VIEW_PRESETS.map((preset) => (
@@ -66,6 +87,8 @@ export function Viewport({ onEngineReady }: ViewportProps) {
       {/* Viewport Shortcut Hints */}
       <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap gap-2 text-[11px] font-mono text-zinc-400 bg-zinc-950/85 border border-zinc-800 px-2.5 py-1.5 rounded">
         <span>Shift+Click/Drag: Multi-Select</span>
+        <span className="text-zinc-600">|</span>
+        <span>O: Proportional</span>
         <span className="text-zinc-600">|</span>
         <span>Arrows / Ctrl+↑↓: Nudge</span>
         <span className="text-zinc-600">|</span>

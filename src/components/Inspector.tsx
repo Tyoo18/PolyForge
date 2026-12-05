@@ -1,50 +1,139 @@
-import { useState, useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import * as THREE from "three";
 import {
   Crosshair,
-  FlipHorizontal,
   Eye,
   EyeOff,
-  Layers,
-  Sparkles,
-  ArrowUpFromLine,
-  Scissors,
-  Combine,
-  SplitSquareHorizontal,
-  ArrowLeftRight,
-  Copy,
-  Group,
-  Ungroup,
+  FlipHorizontal2,
+  FolderPlus,
   ImagePlus,
+  Layers,
+  MinusSquare,
+  PlusSquare,
+  Combine,
+  Scissors,
+  Sliders,
+  Sparkles,
   Trash2,
-  CircleDot,
+  Ungroup,
+  Copy,
+  Compass,
+  PaintBucket,
 } from "lucide-react";
 import { useEditorStore } from "../store/useEditorStore";
 import { SceneManager } from "../engine/SceneManager";
 import { InteractionManager } from "../engine/InteractionManager";
-import { ColorManager } from "../engine/ColorManager";
-import { ScrubInput } from "./ScrubInput";
-import type { BooleanOperation, ReferenceSlot } from "../types/editor";
-import * as THREE from "three";
+import type {
+  EditSubMode,
+  PaintSubMode,
+  PrimitiveParams,
+  ProportionalFalloff,
+  ReferenceSlot,
+} from "../types/editor";
 
 interface InspectorProps {
   sceneManager: SceneManager | null;
   interactionManager: InteractionManager | null;
 }
 
-const SWATCHES = [
-  "#f4f4f5",
-  "#71717a",
-  "#27272a",
+const SWATCH_COLORS = [
   "#f97316",
   "#ef4444",
   "#eab308",
   "#22c55e",
-  "#0ea5e9",
+  "#06b6d4",
   "#3b82f6",
-  "#f5c29b",
-  "#c68642",
-  "#8d5524",
+  "#8b5cf6",
+  "#ec4899",
+  "#f4f4f5",
+  "#a1a1aa",
+  "#52525b",
+  "#27272a",
+  "#92400e",
+  "#78350f",
+  "#1e293b",
+  "#09090b",
 ];
+
+function NumField({
+  label,
+  value,
+  step = 0.05,
+  min,
+  max,
+  integer = false,
+  accentClass = "text-zinc-400",
+  onChange,
+}: {
+  label: string;
+  value: number;
+  step?: number;
+  min?: number;
+  max?: number;
+  integer?: boolean;
+  accentClass?: string;
+  onChange: (val: number) => void;
+}) {
+  const [text, setText] = useState(String(value));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setText(String(Math.round(value * 1000) / 1000));
+    }
+  }, [value, focused]);
+
+  const commit = (raw: string) => {
+    let parsed = integer ? parseInt(raw, 10) : parseFloat(raw);
+    if (Number.isNaN(parsed)) {
+      setText(String(Math.round(value * 1000) / 1000));
+      return;
+    }
+    if (min !== undefined) parsed = Math.max(min, parsed);
+    if (max !== undefined) parsed = Math.min(max, parsed);
+    onChange(parsed);
+    setText(String(Math.round(parsed * 1000) / 1000));
+  };
+
+  return (
+    <label className="flex items-center bg-zinc-900 border border-zinc-800 focus-within:border-orange-500/70 rounded px-1.5 py-1 gap-1">
+      <span
+        className={`font-mono text-[10px] font-semibold select-none ${accentClass}`}
+      >
+        {label}
+      </span>
+      <input
+        type="number"
+        step={step}
+        min={min}
+        max={max}
+        value={text}
+        onFocus={() => setFocused(true)}
+        onBlur={() => {
+          setFocused(false);
+          commit(text);
+        }}
+        onChange={(e) => {
+          const next = e.target.value;
+          setText(next);
+          const num = integer ? parseInt(next, 10) : parseFloat(next);
+          if (!Number.isNaN(num)) {
+            let clamped = num;
+            if (min !== undefined) clamped = Math.max(min, clamped);
+            if (max !== undefined) clamped = Math.min(max, clamped);
+            onChange(clamped);
+          }
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+        className="w-full bg-transparent font-mono text-[11px] text-zinc-100 outline-none text-right tabular-nums"
+      />
+    </label>
+  );
+}
 
 export function Inspector({
   sceneManager,
@@ -54,853 +143,1179 @@ export function Inspector({
     mode,
     editSubMode,
     paintSubMode,
+    selectedId,
+    selectedIds,
+    selectedTransform,
+    selectedDimensions,
+    selectedPrimitiveParams,
+    nodes,
     mirrorX,
     xrayVertices,
+    proportionalEnabled,
+    proportionalRadius,
+    proportionalFalloff,
     nudgeStep,
     pivotMode,
     activeColor,
     referencePlanes,
-    selectedId,
-    selectedIds,
-    selectedTransform,
     setEditSubMode,
     setPaintSubMode,
     setMirrorX,
     setXrayVertices,
+    setProportionalEnabled,
+    setProportionalRadius,
+    setProportionalFalloff,
     setNudgeStep,
     setPivotMode,
     setActiveColor,
     updateReferencePlane,
-    proportionalEnabled,
-    setProportionalEnabled,
-    proportionalRadius,
-    setProportionalRadius,
-    proportionalFalloff,
-    setProportionalFalloff,
   } = useEditorStore();
 
-  const [extrudeDist, setExtrudeDist] = useState("0.25");
-  const [boolError, setBoolError] = useState<string | null>(null);
+  const [extrudeDist, setExtrudeDist] = useState(0.25);
   const frontFileRef = useRef<HTMLInputElement>(null);
   const sideFileRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => {
-    setBoolError(null);
-  }, [selectedIds]);
-
-  const handleScrubTransform = (
-    axis: "position" | "rotation" | "scale",
-    index: number,
-    nextVal: number,
-    commitHistory: boolean,
-  ) => {
-    if (!sceneManager || !interactionManager || !selectedTransform) return;
-    const nextVec = [...selectedTransform[axis]] as [number, number, number];
-    nextVec[index] = nextVal;
-    sceneManager.updateSelectedTransform(axis, nextVec, commitHistory);
-    interactionManager.refreshHelpers();
+  const findNodeName = (
+    list: typeof nodes,
+    id: string | null,
+  ): string | null => {
+    if (!id) return null;
+    for (const n of list) {
+      if (n.id === id) return n.name;
+      const child = findNodeName(n.children, id);
+      if (child) return child;
+    }
+    return null;
   };
 
-  const handleFillWholeMesh = () => {
+  const selectedName = findNodeName(nodes, selectedId);
+
+  const updateParam = (patch: Record<string, unknown>) => {
+    if (!sceneManager) return;
+    sceneManager.updateSelectedPrimitiveParams(patch, true);
+    interactionManager?.refreshHelpers();
+  };
+
+  const computeConeAngleDeg = (params: PrimitiveParams): number | null => {
+    if (params.type === "cone") {
+      const r = params.bottomDiameter * 0.5;
+      if (params.height <= 1e-5) return 180;
+      return THREE.MathUtils.radToDeg(2 * Math.atan2(r, params.height));
+    }
+    if (params.type === "cylinder") {
+      const rDiff = Math.abs(params.topDiameter - params.bottomDiameter) * 0.5;
+      if (params.height <= 1e-5) return 180;
+      return THREE.MathUtils.radToDeg(2 * Math.atan2(rDiff, params.height));
+    }
+    return null;
+  };
+
+  const handleFillObjectColor = () => {
     if (!sceneManager || !selectedId) return;
     const obj = sceneManager.getObjectById(selectedId);
-    if (obj instanceof THREE.Mesh) {
-      ColorManager.paintWholeMesh(obj, activeColor);
-      sceneManager.pushHistory();
-    }
+    if (!obj) return;
+    const col = new THREE.Color(activeColor);
+
+    obj.traverse((child) => {
+      if (child instanceof THREE.Mesh) {
+        const pos = child.geometry.getAttribute("position");
+        if (!pos) return;
+        const colors = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) {
+          colors[i * 3] = col.r;
+          colors[i * 3 + 1] = col.g;
+          colors[i * 3 + 2] = col.b;
+        }
+        child.geometry.setAttribute(
+          "color",
+          new THREE.BufferAttribute(colors, 3),
+        );
+      }
+    });
+    sceneManager.pushHistory();
   };
 
-  const handleBoolean = (op: BooleanOperation) => {
-    if (!sceneManager || !interactionManager) return;
-    const ok = sceneManager.applyBooleanOnSelected(op);
-    if (!ok) {
-      setBoolError("Boolean failed: ensure the two meshes overlap.");
-    } else {
-      setBoolError(null);
-      interactionManager.refreshHelpers();
-    }
-  };
-
-  const handleSwapBooleanOrder = () => {
-    if (!sceneManager || !interactionManager || selectedIds.length !== 2)
-      return;
-    sceneManager.selectMultiple([selectedIds[1], selectedIds[0]]);
-    interactionManager.refreshHelpers();
-  };
-
-  const handleAlign = (
-    axis: "x" | "y" | "z",
-    edge: "MIN" | "CENTER" | "MAX",
-  ) => {
-    if (!sceneManager || !interactionManager) return;
-    sceneManager.alignSelected(axis, edge);
-    interactionManager.refreshHelpers();
-  };
-
-  const handleUploadBlueprint = (slot: ReferenceSlot, file?: File) => {
+  const handleRefUpload = (slot: ReferenceSlot, file?: File) => {
     if (!file || !sceneManager) return;
-    const url = URL.createObjectURL(file);
-    sceneManager.setReferenceImage(slot, url);
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        sceneManager.setReferenceImage(slot, reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
-  const handlePatchBlueprint = (
-    slot: ReferenceSlot,
-    patch: Partial<(typeof referencePlanes)[ReferenceSlot]>,
-  ) => {
-    updateReferencePlane(slot, patch);
-    sceneManager?.syncReferencePlanes();
-  };
-
-  const selectedObj = sceneManager?.getObjectById(selectedId) || null;
-  const isMeshSelected = selectedObj instanceof THREE.Mesh;
-  const hasGroupSelected = selectedIds.some(
-    (id) => sceneManager?.getObjectById(id) instanceof THREE.Group,
-  );
-
-  const boolMeshA =
-    selectedIds.length === 2
-      ? sceneManager?.getObjectById(selectedIds[0])
-      : null;
-  const boolMeshB =
-    selectedIds.length === 2
-      ? sceneManager?.getObjectById(selectedIds[1])
-      : null;
-  const canRunBoolean =
-    mode === "OBJECT" &&
-    boolMeshA instanceof THREE.Mesh &&
-    boolMeshB instanceof THREE.Mesh;
+  const coneAngle = selectedPrimitiveParams
+    ? computeConeAngleDeg(selectedPrimitiveParams)
+    : null;
 
   return (
-    <aside className="w-72 bg-zinc-950 border-l border-zinc-800 flex flex-col shrink-0 overflow-y-auto">
-      <div className="h-9 px-3 border-b border-zinc-800 flex items-center justify-between shrink-0">
-        <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
+    <aside className="w-72 bg-zinc-950 border-l border-zinc-800 flex flex-col shrink-0 select-none overflow-hidden">
+      {/* Header */}
+      <div className="px-3 py-2 border-b border-zinc-800 flex items-center justify-between">
+        <span className="font-mono text-[10px] font-semibold tracking-wider uppercase text-zinc-400">
           Inspector — {mode}
         </span>
+        {selectedIds.length > 1 && (
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-300">
+            {selectedIds.length} Selected
+          </span>
+        )}
       </div>
 
-      {/* 1. SELECTION & TRANSFORM */}
-      <div className="p-3 border-b border-zinc-800 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-zinc-200 truncate">
-            {selectedIds.length > 1
-              ? `${selectedIds.length} Objects Selected`
-              : selectedObj
-                ? selectedObj.name
-                : "No Selection"}
-          </span>
+      <div className="flex-1 overflow-y-auto p-3 space-y-4">
+        {/* Empty Selection State */}
+        {selectedIds.length === 0 && (
+          <div className="py-4 border-b border-zinc-800/80">
+            <div className="text-xs font-medium text-zinc-300">
+              No Selection
+            </div>
+            <p className="text-[11px] text-zinc-500 mt-1">
+              Select a mesh or group to inspect transforms & shape parameters.
+            </p>
+          </div>
+        )}
 
-          {selectedObj && selectedIds.length === 1 && mode === "OBJECT" && (
-            <button
-              onClick={() => setPivotMode(!pivotMode)}
-              className={`flex items-center gap-1 px-2 py-1 text-[11px] rounded border shrink-0 transition-colors ${
-                pivotMode
-                  ? "bg-sky-500/20 border-sky-500 text-sky-300"
-                  : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700"
-              }`}
-            >
-              <Crosshair className="w-3 h-3" />
-              <span>{pivotMode ? "Done Pivot" : "Edit Pivot"}</span>
-            </button>
+        {/* Single Selection Title */}
+        {selectedIds.length === 1 && selectedName && (
+          <div className="flex items-center justify-between pb-2 border-b border-zinc-800/80">
+            <span className="font-mono text-xs font-semibold text-zinc-100 truncate">
+              {selectedName}
+            </span>
+            {selectedPrimitiveParams && (
+              <span className="font-mono text-[9px] uppercase px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                {selectedPrimitiveParams.type}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* CONTEXTUAL PARAMETRIC SHAPE PARAMETERS (Object Mode) */}
+        {mode === "OBJECT" &&
+          selectedIds.length === 1 &&
+          selectedPrimitiveParams && (
+            <section className="p-2.5 bg-zinc-900/70 border border-zinc-800 rounded space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <Sliders className="w-3.5 h-3.5 text-orange-400" />
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-200">
+                    Shape Parameters
+                  </span>
+                </div>
+                <span className="font-mono text-[9px] text-zinc-500">
+                  Parametric
+                </span>
+              </div>
+
+              {/* CYLINDER PARAMETERS */}
+              {selectedPrimitiveParams.type === "cylinder" && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <NumField
+                      label="Top Ø"
+                      value={selectedPrimitiveParams.topDiameter}
+                      min={0}
+                      step={0.05}
+                      accentClass="text-sky-400"
+                      onChange={(v) => updateParam({ topDiameter: v })}
+                    />
+                    <NumField
+                      label="Bot Ø"
+                      value={selectedPrimitiveParams.bottomDiameter}
+                      min={0}
+                      step={0.05}
+                      accentClass="text-emerald-400"
+                      onChange={(v) => updateParam({ bottomDiameter: v })}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <NumField
+                      label="Height"
+                      value={selectedPrimitiveParams.height}
+                      min={0.01}
+                      step={0.05}
+                      accentClass="text-orange-400"
+                      onChange={(v) => updateParam({ height: v })}
+                    />
+                    <NumField
+                      label="H-Segs"
+                      value={selectedPrimitiveParams.heightSegments}
+                      min={1}
+                      max={32}
+                      step={1}
+                      integer
+                      onChange={(v) => updateParam({ heightSegments: v })}
+                    />
+                  </div>
+
+                  {/* Radial Sides Slider + Input */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-zinc-400">Radial Sides</span>
+                      <span className="font-mono text-zinc-200">
+                        {selectedPrimitiveParams.radialSegments}
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={3}
+                      max={64}
+                      step={1}
+                      value={selectedPrimitiveParams.radialSegments}
+                      onChange={(e) =>
+                        updateParam({
+                          radialSegments: parseInt(e.target.value, 10),
+                        })
+                      }
+                      className="w-full accent-orange-500 h-1.5 bg-zinc-800 rounded cursor-pointer"
+                    />
+                  </div>
+
+                  {/* Open Ended Toggle */}
+                  <button
+                    onClick={() =>
+                      updateParam({
+                        openEnded: !selectedPrimitiveParams.openEnded,
+                      })
+                    }
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded border text-xs transition-colors ${
+                      selectedPrimitiveParams.openEnded
+                        ? "bg-orange-500/15 border-orange-500/40 text-orange-200"
+                        : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    <span>Open Ended (Hollow)</span>
+                    <span className="font-mono text-[10px] font-semibold uppercase">
+                      {selectedPrimitiveParams.openEnded ? "ON" : "OFF"}
+                    </span>
+                  </button>
+
+                  {/* Live Taper Angle + Snap 60° */}
+                  {coneAngle !== null && (
+                    <div className="flex items-center justify-between pt-1 border-t border-zinc-800/80">
+                      <div className="flex items-center gap-1.5 text-[11px]">
+                        <Compass className="w-3.5 h-3.5 text-amber-400" />
+                        <span className="text-zinc-400">Angle:</span>
+                        <span className="font-mono font-semibold text-zinc-100">
+                          {coneAngle.toFixed(1)}°
+                        </span>
+                      </div>
+                      <button
+                        onClick={() => {
+                          sceneManager?.snapSelectedPrimitiveTo60Deg();
+                          interactionManager?.refreshHelpers();
+                        }}
+                        title="Adjust height so wall taper angle equals exactly 60°"
+                        className="px-2 py-1 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-mono text-[10px] font-semibold rounded transition-colors"
+                      >
+                        Snap 60°
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* CONE PARAMETERS */}
+              {selectedPrimitiveParams.type === "cone" && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <NumField
+                      label="Bot Ø"
+                      value={selectedPrimitiveParams.bottomDiameter}
+                      min={0.01}
+                      step={0.05}
+                      accentClass="text-emerald-400"
+                      onChange={(v) => updateParam({ bottomDiameter: v })}
+                    />
+                    <NumField
+                      label="Height"
+                      value={selectedPrimitiveParams.height}
+                      min={0.01}
+                      step={0.05}
+                      accentClass="text-orange-400"
+                      onChange={(v) => updateParam({ height: v })}
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <NumField
+                      label="Sides"
+                      value={selectedPrimitiveParams.radialSegments}
+                      min={3}
+                      max={64}
+                      step={1}
+                      integer
+                      onChange={(v) => updateParam({ radialSegments: v })}
+                    />
+                    <NumField
+                      label="H-Segs"
+                      value={selectedPrimitiveParams.heightSegments}
+                      min={1}
+                      max={32}
+                      step={1}
+                      integer
+                      onChange={(v) => updateParam({ heightSegments: v })}
+                    />
+                  </div>
+
+                  <button
+                    onClick={() =>
+                      updateParam({
+                        openEnded: !selectedPrimitiveParams.openEnded,
+                      })
+                    }
+                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded border text-xs transition-colors ${
+                      selectedPrimitiveParams.openEnded
+                        ? "bg-orange-500/15 border-orange-500/40 text-orange-200"
+                        : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    <span>Open Base (Hollow)</span>
+                    <span className="font-mono text-[10px] font-semibold uppercase">
+                      {selectedPrimitiveParams.openEnded ? "ON" : "OFF"}
+                    </span>
+                  </button>
+
+                  {coneAngle !== null && (
+                    <div className="flex items-center justify-between pt-1 border-t border-zinc-800/80">
+                      <div className="flex items-center gap-1.5 text-[11px]">
+                        <Compass className="w-3.5 h-3.5 text-amber-400" />
+                        <span className="text-zinc-400">Apex:</span>
+                        <span className="font-mono font-semibold text-zinc-100">
+                          {coneAngle.toFixed(1)}°
+                        </span>
+                      </div>
+                      <button
+                        onClick={() => {
+                          sceneManager?.snapSelectedPrimitiveTo60Deg();
+                          interactionManager?.refreshHelpers();
+                        }}
+                        title="Adjust height so cone apex angle equals exactly 60°"
+                        className="px-2 py-1 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-mono text-[10px] font-semibold rounded transition-colors"
+                      >
+                        Snap 60°
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* CUBE PARAMETERS */}
+              {selectedPrimitiveParams.type === "box" && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-3 gap-1">
+                    <NumField
+                      label="W"
+                      value={selectedPrimitiveParams.width}
+                      min={0.01}
+                      accentClass="text-red-400"
+                      onChange={(v) => updateParam({ width: v })}
+                    />
+                    <NumField
+                      label="H"
+                      value={selectedPrimitiveParams.height}
+                      min={0.01}
+                      accentClass="text-emerald-400"
+                      onChange={(v) => updateParam({ height: v })}
+                    />
+                    <NumField
+                      label="D"
+                      value={selectedPrimitiveParams.depth}
+                      min={0.01}
+                      accentClass="text-sky-400"
+                      onChange={(v) => updateParam({ depth: v })}
+                    />
+                  </div>
+                  <div className="text-[10px] font-mono uppercase text-zinc-500">
+                    Grid Subdivisions
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    <NumField
+                      label="SX"
+                      value={selectedPrimitiveParams.widthSegments}
+                      min={1}
+                      max={32}
+                      step={1}
+                      integer
+                      onChange={(v) => updateParam({ widthSegments: v })}
+                    />
+                    <NumField
+                      label="SY"
+                      value={selectedPrimitiveParams.heightSegments}
+                      min={1}
+                      max={32}
+                      step={1}
+                      integer
+                      onChange={(v) => updateParam({ heightSegments: v })}
+                    />
+                    <NumField
+                      label="SZ"
+                      value={selectedPrimitiveParams.depthSegments}
+                      min={1}
+                      max={32}
+                      step={1}
+                      integer
+                      onChange={(v) => updateParam({ depthSegments: v })}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* ICOSPHERE PARAMETERS */}
+              {selectedPrimitiveParams.type === "icosphere" && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <NumField
+                    label="Dia Ø"
+                    value={selectedPrimitiveParams.diameter}
+                    min={0.01}
+                    step={0.05}
+                    accentClass="text-orange-400"
+                    onChange={(v) => updateParam({ diameter: v })}
+                  />
+                  <NumField
+                    label="Detail"
+                    value={selectedPrimitiveParams.detail}
+                    min={0}
+                    max={4}
+                    step={1}
+                    integer
+                    onChange={(v) => updateParam({ detail: v })}
+                  />
+                </div>
+              )}
+
+              {/* PLANE PARAMETERS */}
+              {selectedPrimitiveParams.type === "plane" && (
+                <div className="space-y-2">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <NumField
+                      label="Width"
+                      value={selectedPrimitiveParams.width}
+                      min={0.01}
+                      accentClass="text-red-400"
+                      onChange={(v) => updateParam({ width: v })}
+                    />
+                    <NumField
+                      label="Depth"
+                      value={selectedPrimitiveParams.depth}
+                      min={0.01}
+                      accentClass="text-sky-400"
+                      onChange={(v) => updateParam({ depth: v })}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <NumField
+                      label="Seg X"
+                      value={selectedPrimitiveParams.widthSegments}
+                      min={1}
+                      max={32}
+                      step={1}
+                      integer
+                      onChange={(v) => updateParam({ widthSegments: v })}
+                    />
+                    <NumField
+                      label="Seg Z"
+                      value={selectedPrimitiveParams.depthSegments}
+                      min={1}
+                      max={32}
+                      step={1}
+                      integer
+                      onChange={(v) => updateParam({ depthSegments: v })}
+                    />
+                  </div>
+                </div>
+              )}
+
+              <p className="text-[10px] text-zinc-500 leading-tight">
+                Editing vertices/edges in Edit Mode converts this primitive into
+                an editable mesh.
+              </p>
+            </section>
           )}
-        </div>
 
-        {/* Quick Actions: Duplicate, Group, Ungroup */}
-        {selectedIds.length > 0 && mode === "OBJECT" && (
-          <div className="grid grid-cols-2 gap-1.5">
-            <button
-              onClick={() => {
-                sceneManager?.duplicateSelected();
-                interactionManager?.refreshHelpers();
-              }}
-              title="Duplicate (Ctrl+D)"
-              className="flex items-center justify-center gap-1.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 rounded-xs"
-            >
-              <Copy className="w-3.5 h-3.5 text-orange-400" />
-              <span>Duplicate</span>
-            </button>
+        {/* MULTI-SELECT & BOOLEAN OPERATIONS (Object Mode >= 2 Selected) */}
+        {mode === "OBJECT" && selectedIds.length >= 2 && (
+          <section className="p-2.5 bg-zinc-900/70 border border-zinc-800 rounded space-y-2.5">
+            <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              Multi-Select Actions
+            </div>
 
-            {hasGroupSelected ? (
-              <button
-                onClick={() => {
-                  sceneManager?.ungroupSelected();
-                  interactionManager?.refreshHelpers();
-                }}
-                title="Ungroup (Ctrl+Backspace)"
-                className="flex items-center justify-center gap-1.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-amber-300 rounded-xs"
-              >
-                <Ungroup className="w-3.5 h-3.5 text-amber-400" />
-                <span>Ungroup</span>
-              </button>
-            ) : (
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 onClick={() => {
                   sceneManager?.groupSelected();
                   interactionManager?.refreshHelpers();
                 }}
-                title="Group Selected (Ctrl+G)"
-                className="flex items-center justify-center gap-1.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 rounded-xs"
+                className="flex items-center justify-center gap-1.5 px-2 py-1.5 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded text-xs text-zinc-200"
               >
-                <Group className="w-3.5 h-3.5 text-amber-400" />
+                <FolderPlus className="w-3.5 h-3.5 text-orange-400" />
                 <span>Group</span>
               </button>
-            )}
-          </div>
-        )}
+              <button
+                onClick={() => {
+                  sceneManager?.duplicateSelected();
+                  interactionManager?.refreshHelpers();
+                }}
+                className="flex items-center justify-center gap-1.5 px-2 py-1.5 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded text-xs text-zinc-200"
+              >
+                <Copy className="w-3.5 h-3.5 text-sky-400" />
+                <span>Duplicate</span>
+              </button>
+            </div>
 
-        {/* Scrubbable Position / Rotation / Scale */}
-        {selectedIds.length === 1 && selectedTransform ? (
-          <div className="space-y-2">
-            {(
-              [
-                {
-                  label: "Position (drag or click)",
-                  key: "position",
-                  step: 0.05,
-                  fine: 0.01,
-                },
-                { label: "Rotation (deg)", key: "rotation", step: 5, fine: 1 },
-                {
-                  label: "Scale",
-                  key: "scale",
-                  step: 0.05,
-                  fine: 0.01,
-                  min: 0.01,
-                },
-              ] as const
-            ).map(({ label, key, step, fine, ...rest }) => (
-              <div key={key}>
-                <div className="text-[11px] text-zinc-500 mb-1">{label}</div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(["X", "Y", "Z"] as const).map((axisLabel, idx) => (
-                    <ScrubInput
-                      key={axisLabel}
-                      label={axisLabel}
-                      labelColor={
-                        idx === 0
-                          ? "text-red-400"
-                          : idx === 1
-                            ? "text-emerald-400"
-                            : "text-sky-400"
-                      }
-                      value={selectedTransform[key][idx]}
-                      step={step}
-                      fineStep={fine}
-                      min={"min" in rest ? rest.min : undefined}
-                      onChange={(val, commit) =>
-                        handleScrubTransform(key, idx, val, commit)
-                      }
-                    />
-                  ))}
-                </div>
+            {/* Align Tools */}
+            <div className="space-y-1">
+              <div className="text-[10px] font-mono uppercase text-zinc-500">
+                Align Centers
               </div>
-            ))}
-          </div>
-        ) : selectedIds.length > 1 ? (
-          <p className="text-[11px] text-zinc-400">
-            Use Align below to flush edges, or drag viewport gizmo to move
-            together.
-          </p>
-        ) : (
-          <p className="text-xs text-zinc-500">
-            Select a mesh or group to inspect transforms.
-          </p>
-        )}
-
-        {/* Keyboard Arrow Nudge Step */}
-        {selectedIds.length > 0 && (
-          <div className="pt-1 flex items-center justify-between gap-2">
-            <span className="text-[11px] text-zinc-400 shrink-0">
-              Arrow Nudge
-            </span>
-            <div className="flex items-center gap-1">
-              {[0.01, 0.05, 0.1].map((preset) => (
-                <button
-                  key={preset}
-                  onClick={() => setNudgeStep(preset)}
-                  className={`px-1.5 py-0.5 text-[10px] font-mono rounded-xs border ${
-                    Math.abs(nudgeStep - preset) < 1e-5
-                      ? "bg-orange-500/20 border-orange-500 text-orange-300"
-                      : "bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200"
-                  }`}
-                >
-                  {preset}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 2. ALIGNMENT TOOLS (Active when 2+ objects are selected) */}
-      {selectedIds.length >= 2 && mode === "OBJECT" && (
-        <div className="p-3 border-b border-zinc-800 space-y-2">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
-            Align Bounding Edges
-          </div>
-
-          <div className="space-y-1.5">
-            {(
-              [
-                {
-                  axis: "x",
-                  color: "text-red-400",
-                  minLabel: "Left (-X)",
-                  maxLabel: "Right (+X)",
-                },
-                {
-                  axis: "y",
-                  color: "text-emerald-400",
-                  minLabel: "Bottom (-Y)",
-                  maxLabel: "Top (+Y)",
-                },
-                {
-                  axis: "z",
-                  color: "text-sky-400",
-                  minLabel: "Back (-Z)",
-                  maxLabel: "Front (+Z)",
-                },
-              ] as const
-            ).map(({ axis, color, minLabel, maxLabel }) => (
-              <div key={axis} className="flex items-center gap-1.5">
-                <span
-                  className={`w-4 text-[11px] font-mono font-bold uppercase ${color}`}
-                >
-                  {axis}
-                </span>
-                <div className="flex-1 grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-3 gap-1">
+                {(["x", "y", "z"] as const).map((axis) => (
                   <button
-                    onClick={() => handleAlign(axis, "MIN")}
-                    title={minLabel}
-                    className="py-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-300 rounded-xs"
+                    key={axis}
+                    onClick={() => {
+                      sceneManager?.alignSelected(axis, "CENTER");
+                      interactionManager?.refreshHelpers();
+                    }}
+                    className="py-1 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded font-mono text-[11px] uppercase text-zinc-300"
                   >
-                    Min
-                  </button>
-                  <button
-                    onClick={() => handleAlign(axis, "CENTER")}
-                    title={`Center (${axis.toUpperCase()})`}
-                    className="py-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-300 rounded-xs"
-                  >
-                    Center
-                  </button>
-                  <button
-                    onClick={() => handleAlign(axis, "MAX")}
-                    title={maxLabel}
-                    className="py-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-mono text-zinc-300 rounded-xs"
-                  >
-                    Max
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* 3. 3D BOOLEAN (CSG) PANEL */}
-      {canRunBoolean && (
-        <div className="p-3 border-b border-zinc-800 space-y-2.5 bg-zinc-900/40">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-mono uppercase tracking-wider text-orange-400">
-              3D Boolean (CSG)
-            </span>
-            <button
-              onClick={handleSwapBooleanOrder}
-              title="Swap Base (A) and Cutter (B)"
-              className="flex items-center gap-1 px-1.5 py-0.5 text-[11px] bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 rounded-xs"
-            >
-              <ArrowLeftRight className="w-3 h-3" />
-              <span>Swap A/B</span>
-            </button>
-          </div>
-
-          <div className="text-[11px] bg-zinc-950 border border-zinc-800 rounded-xs p-2 space-y-1 font-mono">
-            <div className="truncate text-zinc-300">
-              <span className="text-emerald-400">Base (A):</span>{" "}
-              {boolMeshA.name}
-            </div>
-            <div className="truncate text-zinc-300">
-              <span className="text-red-400">Tool (B):</span> {boolMeshB.name}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-1.5">
-            <button
-              onClick={() => handleBoolean("SUBTRACT")}
-              title="Carve Tool (B) out of Base (A)"
-              className="flex flex-col items-center gap-1 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 text-[11px] rounded-xs"
-            >
-              <Scissors className="w-3.5 h-3.5 text-red-400" />
-              <span>Subtract</span>
-            </button>
-            <button
-              onClick={() => handleBoolean("UNION")}
-              title="Merge A and B into one solid mesh"
-              className="flex flex-col items-center gap-1 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 text-[11px] rounded-xs"
-            >
-              <Combine className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Union</span>
-            </button>
-            <button
-              onClick={() => handleBoolean("INTERSECT")}
-              title="Keep only the overlapping volume"
-              className="flex flex-col items-center gap-1 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 text-[11px] rounded-xs"
-            >
-              <SplitSquareHorizontal className="w-3.5 h-3.5 text-sky-400" />
-              <span>Intersect</span>
-            </button>
-          </div>
-
-          {boolError && <p className="text-[11px] text-red-400">{boolError}</p>}
-        </div>
-      )}
-
-      {/* 4. EDIT MODE TOOLS */}
-      {mode === "EDIT" && (
-        <div className="p-3 border-b border-zinc-800 space-y-3">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
-            Box Modeling Tools
-          </div>
-
-          {!isMeshSelected ? (
-            <div className="p-2.5 bg-zinc-900 border border-zinc-800 rounded text-xs text-amber-300">
-              Select a single Mesh (not a Group) to edit vertices, edges, or
-              faces.
-            </div>
-          ) : (
-            <>
-              {/* Vertex / Edge / Face Sub-mode Switcher */}
-              <div className="grid grid-cols-3 gap-1 bg-zinc-900 p-0.5 border border-zinc-800 rounded">
-                {(
-                  [
-                    { id: "VERTEX", label: "Vertex (1)" },
-                    { id: "EDGE", label: "Edge (2)" },
-                    { id: "FACE", label: "Face (3)" },
-                  ] as const
-                ).map((sub) => (
-                  <button
-                    key={sub.id}
-                    onClick={() => setEditSubMode(sub.id)}
-                    className={`py-1 text-[11px] rounded-xs font-medium ${
-                      editSubMode === sub.id
-                        ? "bg-orange-500 text-zinc-950 font-semibold"
-                        : "text-zinc-400 hover:text-zinc-200"
-                    }`}
-                  >
-                    {sub.label}
+                    Center {axis}
                   </button>
                 ))}
               </div>
+            </div>
 
-              {/* Symmetry & X-Ray Toggles */}
-              <div className="space-y-1.5">
-                <button
-                  onClick={() => setMirrorX(!mirrorX)}
-                  className={`w-full flex items-center justify-between px-2.5 py-2 text-xs rounded border ${
-                    mirrorX
-                      ? "bg-sky-500/15 border-sky-500/60 text-sky-300"
-                      : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700"
-                  }`}
-                >
-                  <span className="flex items-center gap-2">
-                    <FlipHorizontal className="w-3.5 h-3.5" />
-                    <span>True Mirror X</span>
-                  </span>
-                  <span className="font-mono text-[10px]">
-                    {mirrorX ? "ON" : "OFF"}
-                  </span>
-                </button>
-
-                <button
-                  onClick={() => setXrayVertices(!xrayVertices)}
-                  title="Show or hide back-facing vertex & edge handles"
-                  className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs rounded border ${
-                    xrayVertices
-                      ? "bg-amber-500/15 border-amber-500/60 text-amber-300"
-                      : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700"
-                  }`}
-                >
-                  <span className="flex items-center gap-2">
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>X-Ray Handles</span>
-                  </span>
-                  <span className="font-mono text-[10px]">
-                    {xrayVertices ? "ON" : "OFF"}
-                  </span>
-                </button>
-              </div>
-
-              {/* Proportional Editing (Soft Selection) */}
-              <div className="space-y-1.5 pt-0.5">
-                <button
-                  onClick={() => setProportionalEnabled(!proportionalEnabled)}
-                  title="Soft-pull neighboring vertices within radius (Hotkey: O)"
-                  className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs rounded border ${
-                    proportionalEnabled
-                      ? "bg-orange-500/15 border-orange-500/60 text-orange-300"
-                      : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-zinc-700"
-                  }`}
-                >
-                  <span className="flex items-center gap-2">
-                    <CircleDot className="w-3.5 h-3.5" />
-                    <span>Proportional (O)</span>
-                  </span>
-                  <span className="font-mono text-[10px]">
-                    {proportionalEnabled ? "ON" : "OFF"}
-                  </span>
-                </button>
-
-                {proportionalEnabled && (
-                  <div className="p-2 bg-zinc-900/80 border border-zinc-800 rounded-xs space-y-2">
-                    <ScrubInput
-                      label="Radius"
-                      labelColor="text-orange-400"
-                      value={proportionalRadius}
-                      step={0.05}
-                      fineStep={0.01}
-                      min={0.05}
-                      onChange={(v) => setProportionalRadius(v)}
-                    />
-
-                    <div className="grid grid-cols-3 gap-1">
-                      {(
-                        [
-                          { id: "SMOOTH", label: "Smooth" },
-                          { id: "LINEAR", label: "Linear" },
-                          { id: "SHARP", label: "Sharp" },
-                        ] as const
-                      ).map((curve) => (
-                        <button
-                          key={curve.id}
-                          onClick={() => setProportionalFalloff(curve.id)}
-                          className={`py-1 text-[10px] font-mono rounded-xs border ${
-                            proportionalFalloff === curve.id
-                              ? "bg-orange-500/20 border-orange-500 text-orange-300"
-                              : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200"
-                          }`}
-                        >
-                          {curve.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Clean Axis Loop Cuts */}
-              <div className="space-y-1.5 pt-1">
-                <div className="text-[11px] text-zinc-400">
-                  Loop Cut (Quad Grid)
+            {/* Boolean CSG (requires exactly 2 meshes) */}
+            {selectedIds.length === 2 && (
+              <div className="space-y-1.5 pt-1 border-t border-zinc-800">
+                <div className="text-[10px] font-mono uppercase text-zinc-500">
+                  Boolean CSG (A & B)
                 </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      {
-                        axis: "x",
-                        label: "Cut X",
-                        color: "text-red-400",
-                        tip: "Slice symmetrically along X",
-                      },
-                      {
-                        axis: "y",
-                        label: "Cut Y",
-                        color: "text-emerald-400",
-                        tip: "Slice horizontally along Y",
-                      },
-                      {
-                        axis: "z",
-                        label: "Cut Z",
-                        color: "text-sky-400",
-                        tip: "Slice depth-wise along Z",
-                      },
-                    ] as const
-                  ).map(({ axis, label, color, tip }) => (
-                    <button
-                      key={axis}
-                      onClick={() =>
-                        interactionManager?.sliceSelectedMeshAxis(axis)
-                      }
-                      title={tip}
-                      className="py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-mono text-zinc-200 rounded-xs flex items-center justify-center gap-1"
-                    >
-                      <span className={`font-bold ${color}`}>+</span>
-                      <span>{label}</span>
-                    </button>
+                <div className="grid grid-cols-3 gap-1">
+                  <button
+                    onClick={() => {
+                      sceneManager?.applyBooleanOnSelected("SUBTRACT");
+                      interactionManager?.refreshHelpers();
+                    }}
+                    title="Subtract second mesh from first"
+                    className="flex flex-col items-center gap-1 py-1.5 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded text-[10px] text-zinc-200"
+                  >
+                    <Scissors className="w-3.5 h-3.5 text-rose-400" />
+                    <span>Subtract</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      sceneManager?.applyBooleanOnSelected("UNION");
+                      interactionManager?.refreshHelpers();
+                    }}
+                    title="Merge both meshes"
+                    className="flex flex-col items-center gap-1 py-1.5 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded text-[10px] text-zinc-200"
+                  >
+                    <Combine className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Union</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      sceneManager?.applyBooleanOnSelected("INTERSECT");
+                      interactionManager?.refreshHelpers();
+                    }}
+                    title="Keep overlapping volume"
+                    className="flex flex-col items-center gap-1 py-1.5 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded text-[10px] text-zinc-200"
+                  >
+                    <Layers className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Intersect</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TRANSFORM & DIMENSIONS (Single Object Selected) */}
+        {selectedIds.length === 1 && selectedTransform && (
+          <section className="space-y-2.5">
+            {/* Position */}
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">
+                Position (drag or click)
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(["X", "Y", "Z"] as const).map((label, idx) => (
+                  <NumField
+                    key={label}
+                    label={label}
+                    value={selectedTransform.position[idx]}
+                    accentClass={
+                      idx === 0
+                        ? "text-red-400"
+                        : idx === 1
+                          ? "text-emerald-400"
+                          : "text-sky-400"
+                    }
+                    onChange={(val) => {
+                      const next: [number, number, number] = [
+                        ...selectedTransform.position,
+                      ];
+                      next[idx] = val;
+                      sceneManager?.updateSelectedTransform("position", next);
+                      interactionManager?.refreshHelpers();
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* Rotation */}
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">Rotation (deg)</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(["X", "Y", "Z"] as const).map((label, idx) => (
+                  <NumField
+                    key={label}
+                    label={label}
+                    step={5}
+                    value={selectedTransform.rotation[idx]}
+                    accentClass={
+                      idx === 0
+                        ? "text-red-400"
+                        : idx === 1
+                          ? "text-emerald-400"
+                          : "text-sky-400"
+                    }
+                    onChange={(val) => {
+                      const next: [number, number, number] = [
+                        ...selectedTransform.rotation,
+                      ];
+                      next[idx] = val;
+                      sceneManager?.updateSelectedTransform("rotation", next);
+                      interactionManager?.refreshHelpers();
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* Scale */}
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">Scale</div>
+              <div className="grid grid-cols-3 gap-1">
+                {(["X", "Y", "Z"] as const).map((label, idx) => (
+                  <NumField
+                    key={label}
+                    label={label}
+                    min={0.01}
+                    value={selectedTransform.scale[idx]}
+                    accentClass={
+                      idx === 0
+                        ? "text-red-400"
+                        : idx === 1
+                          ? "text-emerald-400"
+                          : "text-sky-400"
+                    }
+                    onChange={(val) => {
+                      const next: [number, number, number] = [
+                        ...selectedTransform.scale,
+                      ];
+                      next[idx] = val;
+                      sceneManager?.updateSelectedTransform("scale", next);
+                      interactionManager?.refreshHelpers();
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* Bounding Dimensions PLT (W x H x D) */}
+            {selectedDimensions && (
+              <div className="space-y-1">
+                <div className="text-[11px] text-zinc-400">
+                  Dimensions — PLT (W × H × D)
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(["W", "H", "D"] as const).map((label, idx) => (
+                    <NumField
+                      key={label}
+                      label={label}
+                      min={0.005}
+                      value={selectedDimensions[idx]}
+                      onChange={(val) => {
+                        const next: [number, number, number] = [
+                          ...selectedDimensions,
+                        ];
+                        next[idx] = val;
+                        sceneManager?.updateSelectedDimensions(next);
+                        interactionManager?.refreshHelpers();
+                      }}
+                    />
                   ))}
                 </div>
               </div>
+            )}
 
-              {/* Extrude */}
-              <div className="space-y-1.5 pt-1">
-                <div className="text-[11px] text-zinc-400">
-                  Extrude Selected Face
-                </div>
-                <div className="flex gap-1.5">
-                  <input
-                    type="number"
-                    step="0.05"
-                    value={extrudeDist}
-                    onChange={(e) => setExtrudeDist(e.target.value)}
-                    className="w-20 bg-zinc-900 border border-zinc-800 rounded-xs px-2 py-1.5 text-xs font-mono text-zinc-200 outline-none"
-                  />
+            {/* Arrow Nudge Step */}
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-[11px] text-zinc-400">Arrow Nudge</span>
+              <div className="flex items-center gap-1">
+                {[0.01, 0.05, 0.1].map((step) => (
                   <button
-                    onClick={() =>
-                      interactionManager?.extrudeSelectedFaces(
-                        parseFloat(extrudeDist) || 0.25,
-                      )
-                    }
-                    disabled={editSubMode !== "FACE"}
-                    className="flex-1 flex items-center justify-center gap-1.5 bg-zinc-800 hover:bg-zinc-700 disabled:opacity-40 text-zinc-100 text-xs font-medium rounded-xs py-1.5"
+                    key={step}
+                    onClick={() => setNudgeStep(step)}
+                    className={`px-2 py-0.5 rounded font-mono text-[11px] transition-colors ${
+                      nudgeStep === step
+                        ? "bg-orange-500 text-zinc-950 font-semibold"
+                        : "bg-zinc-900 text-zinc-400 hover:text-zinc-200 border border-zinc-800"
+                    }`}
                   >
-                    <ArrowUpFromLine className="w-3.5 h-3.5 text-orange-400" />
-                    <span>Extrude</span>
+                    {step}
                   </button>
-                </div>
+                ))}
               </div>
+            </div>
 
-              {/* Subdivide: Flat vs Organic Smooth */}
-              <div className="space-y-1.5 pt-1">
-                <div className="text-[11px] text-zinc-400">Subdivide (1→4)</div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    onClick={() => interactionManager?.subdivideSelectedMesh()}
-                    title="Split faces 1→4 while keeping sharp corners"
-                    className="flex items-center justify-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs py-1.5 rounded-xs"
-                  >
-                    <Layers className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>Flat</span>
-                  </button>
-                  <button
-                    onClick={() =>
-                      interactionManager?.smoothSubdivideSelectedMesh()
-                    }
-                    title="Split faces 1→4 and round silhouettes organically"
-                    className="flex items-center justify-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs py-1.5 rounded-xs"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-orange-400" />
-                    <span>Smooth</span>
-                  </button>
-                </div>
+            {/* Object Quick Actions (Pivot / Duplicate / Ungroup / Delete) */}
+            {mode === "OBJECT" && (
+              <div className="grid grid-cols-2 gap-1.5 pt-1">
+                <button
+                  onClick={() => setPivotMode(!pivotMode)}
+                  className={`flex items-center justify-center gap-1.5 px-2 py-1.5 rounded border text-xs transition-colors ${
+                    pivotMode
+                      ? "bg-orange-500/20 border-orange-500/50 text-orange-300"
+                      : "bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300"
+                  }`}
+                >
+                  <Crosshair className="w-3.5 h-3.5" />
+                  <span>{pivotMode ? "Done Pivot" : "Edit Pivot"}</span>
+                </button>
+                <button
+                  onClick={() => {
+                    sceneManager?.duplicateSelected();
+                    interactionManager?.refreshHelpers();
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-2 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded text-xs text-zinc-300"
+                >
+                  <Copy className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Duplicate</span>
+                </button>
+                <button
+                  onClick={() => {
+                    sceneManager?.ungroupSelected();
+                    interactionManager?.refreshHelpers();
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-2 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded text-xs text-zinc-300"
+                >
+                  <Ungroup className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Ungroup</span>
+                </button>
+                <button
+                  onClick={() => {
+                    sceneManager?.deleteSelected();
+                    interactionManager?.refreshHelpers();
+                  }}
+                  className="flex items-center justify-center gap-1.5 px-2 py-1.5 bg-zinc-900 hover:bg-rose-950/60 border border-zinc-800 hover:border-rose-800/60 rounded text-xs text-rose-400"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
+                </button>
               </div>
+            )}
+          </section>
+        )}
 
-              <div className="p-2 bg-zinc-900/70 border border-zinc-800/80 rounded-xs text-[11px] text-zinc-400 space-y-1">
-                <div>
-                  <span className="text-zinc-200 font-mono">Hold Shift</span>:
-                  Auto-hide gizmo + Box/Multi-select
-                </div>
-                <div>
-                  <span className="text-zinc-200 font-mono">
-                    Arrows / Ctrl+↑↓
-                  </span>
-                  : Nudge X/Y / Z (Shift: fine)
-                </div>
-                <div>
-                  <span className="text-zinc-200 font-mono">G / R / S</span>:
-                  Move, Rotate, or Scale selection
-                </div>
-              </div>
-            </>
-          )}
-        </div>
-      )}
+        {/* BOX MODELING TOOLS (Edit Mode) */}
+        {mode === "EDIT" && selectedIds.length === 1 && (
+          <section className="pt-3 border-t border-zinc-800 space-y-2.5">
+            <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              Box Modeling Tools
+            </div>
 
-      {/* 5. PAINT MODE TOOLS */}
-      {mode === "PAINT" && (
-        <div className="p-3 border-b border-zinc-800 space-y-3">
-          <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
-            Vertex Color Paint
-          </div>
+            {/* Vertex / Edge / Face Selector */}
+            <div className="grid grid-cols-3 gap-1 bg-zinc-900 p-1 rounded border border-zinc-800">
+              {(
+                [
+                  { id: "VERTEX", label: "Vertex (1)" },
+                  { id: "EDGE", label: "Edge (2)" },
+                  { id: "FACE", label: "Face (3)" },
+                ] as { id: EditSubMode; label: string }[]
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  onClick={() => setEditSubMode(sub.id)}
+                  className={`py-1 rounded-xs text-[11px] font-medium transition-colors ${
+                    editSubMode === sub.id
+                      ? "bg-orange-500 text-zinc-950 font-semibold"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
 
-          <div className="grid grid-cols-2 gap-1 bg-zinc-900 p-0.5 border border-zinc-800 rounded">
-            {(["FACE", "OBJECT"] as const).map((sub) => (
+            {/* Mirror X, X-Ray, Proportional Editing Toggles */}
+            <div className="space-y-1.5">
               <button
-                key={sub}
-                onClick={() => setPaintSubMode(sub)}
-                className={`py-1 text-xs rounded-xs font-medium ${
-                  paintSubMode === sub
-                    ? "bg-orange-500 text-zinc-950 font-semibold"
-                    : "text-zinc-400 hover:text-zinc-200"
-                }`}
+                onClick={() => setMirrorX(!mirrorX)}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 bg-zinc-900 hover:bg-zinc-800/80 border border-zinc-800 rounded text-xs text-zinc-200"
               >
-                {sub === "FACE" ? "Per-Face" : "Whole Object"}
-              </button>
-            ))}
-          </div>
-
-          <button
-            onClick={() => setMirrorX(!mirrorX)}
-            className={`w-full flex items-center justify-between px-2.5 py-1.5 text-xs rounded border ${
-              mirrorX
-                ? "bg-sky-500/15 border-sky-500/60 text-sky-300"
-                : "bg-zinc-900 border-zinc-800 text-zinc-300"
-            }`}
-          >
-            <span className="flex items-center gap-2">
-              <FlipHorizontal className="w-3.5 h-3.5" />
-              <span>Symmetric Paint (X)</span>
-            </span>
-            <span className="font-mono text-[10px]">
-              {mirrorX ? "ON" : "OFF"}
-            </span>
-          </button>
-
-          <div className="grid grid-cols-6 gap-1.5">
-            {SWATCHES.map((hex) => (
-              <button
-                key={hex}
-                onClick={() => setActiveColor(hex)}
-                style={{ backgroundColor: hex }}
-                className={`h-7 rounded-xs border ${
-                  activeColor.toLowerCase() === hex.toLowerCase()
-                    ? "border-white scale-105 ring-1 ring-orange-500"
-                    : "border-zinc-700"
-                }`}
-              />
-            ))}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <input
-              type="color"
-              value={activeColor}
-              onChange={(e) => setActiveColor(e.target.value)}
-              className="w-9 h-8 bg-transparent border border-zinc-700 rounded-xs cursor-pointer"
-            />
-            <input
-              type="text"
-              value={activeColor}
-              onChange={(e) => setActiveColor(e.target.value)}
-              className="flex-1 bg-zinc-900 border border-zinc-800 rounded-xs px-2 py-1.5 text-xs font-mono text-zinc-200 outline-none"
-            />
-          </div>
-
-          {isMeshSelected && (
-            <button
-              onClick={handleFillWholeMesh}
-              className="w-full py-1.5 bg-zinc-800 hover:bg-zinc-700 text-xs text-zinc-100 rounded-xs"
-            >
-              Fill Selected Mesh
-            </button>
-          )}
-        </div>
-      )}
-
-      {/* 6. ORTHOGRAPHIC REFERENCE BLUEPRINTS (Front & Side) */}
-      <div className="p-3 space-y-2.5">
-        <div className="text-[11px] font-mono uppercase tracking-wider text-zinc-400">
-          Reference Blueprints
-        </div>
-
-        {[
-          { slot: "front" as const, label: "Front (XY)", ref: frontFileRef },
-          { slot: "side" as const, label: "Side (YZ)", ref: sideFileRef },
-        ].map(({ slot, label, ref }) => {
-          const cfg = referencePlanes[slot];
-          return (
-            <div
-              key={slot}
-              className="bg-zinc-900/70 border border-zinc-800 rounded-xs p-2 space-y-2"
-            >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="text-[11px] font-mono text-zinc-300">
-                  {label}
+                <span className="flex items-center gap-2">
+                  <FlipHorizontal2 className="w-3.5 h-3.5 text-sky-400" />
+                  True Mirror X
                 </span>
+                <span
+                  className={`font-mono text-[10px] font-semibold ${
+                    mirrorX ? "text-orange-400" : "text-zinc-500"
+                  }`}
+                >
+                  {mirrorX ? "ON" : "OFF"}
+                </span>
+              </button>
 
+              <button
+                onClick={() => setXrayVertices(!xrayVertices)}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 bg-zinc-900 hover:bg-zinc-800/80 border border-zinc-800 rounded text-xs text-zinc-200"
+              >
+                <span className="flex items-center gap-2">
+                  <Eye className="w-3.5 h-3.5 text-amber-400" />
+                  X-Ray Handles
+                </span>
+                <span
+                  className={`font-mono text-[10px] font-semibold ${
+                    xrayVertices ? "text-orange-400" : "text-zinc-500"
+                  }`}
+                >
+                  {xrayVertices ? "ON" : "OFF"}
+                </span>
+              </button>
+
+              <button
+                onClick={() => setProportionalEnabled(!proportionalEnabled)}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 bg-zinc-900 hover:bg-zinc-800/80 border border-zinc-800 rounded text-xs text-zinc-200"
+              >
+                <span className="flex items-center gap-2">
+                  <Crosshair className="w-3.5 h-3.5 text-orange-400" />
+                  Proportional (O)
+                </span>
+                <span
+                  className={`font-mono text-[10px] font-semibold ${
+                    proportionalEnabled ? "text-orange-400" : "text-zinc-500"
+                  }`}
+                >
+                  {proportionalEnabled ? "ON" : "OFF"}
+                </span>
+              </button>
+
+              {proportionalEnabled && (
+                <div className="p-2 bg-zinc-900/60 border border-zinc-800 rounded space-y-2">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-zinc-400">Radius (Alt+Scroll)</span>
+                    <span className="font-mono text-zinc-200">
+                      {proportionalRadius.toFixed(2)}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.05}
+                    max={3}
+                    step={0.05}
+                    value={proportionalRadius}
+                    onChange={(e) =>
+                      setProportionalRadius(parseFloat(e.target.value))
+                    }
+                    className="w-full accent-orange-500 h-1 bg-zinc-800 rounded"
+                  />
+                  <div className="grid grid-cols-3 gap-1">
+                    {(
+                      ["SMOOTH", "LINEAR", "SHARP"] as ProportionalFalloff[]
+                    ).map((f) => (
+                      <button
+                        key={f}
+                        onClick={() => setProportionalFalloff(f)}
+                        className={`py-1 rounded font-mono text-[10px] ${
+                          proportionalFalloff === f
+                            ? "bg-orange-500 text-zinc-950 font-semibold"
+                            : "bg-zinc-950 text-zinc-400 border border-zinc-800"
+                        }`}
+                      >
+                        {f}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Loop Cut (Quad Grid) */}
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">
+                Loop Cut (Quad Grid)
+              </div>
+              <div className="grid grid-cols-3 gap-1">
+                {(["x", "y", "z"] as const).map((axis) => (
+                  <button
+                    key={axis}
+                    onClick={() =>
+                      interactionManager?.sliceSelectedMeshAxis(axis)
+                    }
+                    className="py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded font-mono text-[11px] text-zinc-200"
+                  >
+                    + Cut {axis.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Extrude Selected Face */}
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">
+                Extrude Selected Face
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <NumField
+                  label="Dist"
+                  value={extrudeDist}
+                  step={0.05}
+                  onChange={setExtrudeDist}
+                />
+                <button
+                  onClick={() =>
+                    interactionManager?.extrudeSelectedFaces(extrudeDist)
+                  }
+                  className="flex items-center justify-center gap-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded text-xs text-zinc-200"
+                >
+                  <PlusSquare className="w-3.5 h-3.5 text-orange-400" />
+                  <span>Extrude</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Subdivide (1 -> 4) */}
+            <div className="space-y-1">
+              <div className="text-[11px] text-zinc-400">Subdivide (1→4)</div>
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  onClick={() => interactionManager?.subdivideSelectedMesh()}
+                  className="flex items-center justify-center gap-1.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded text-xs text-zinc-200"
+                >
+                  <MinusSquare className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Flat</span>
+                </button>
+                <button
+                  onClick={() =>
+                    interactionManager?.smoothSubdivideSelectedMesh()
+                  }
+                  className="flex items-center justify-center gap-1.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded text-xs text-zinc-200"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Smooth</span>
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* VERTEX / FACE PAINT TOOLS (Paint Mode) */}
+        {mode === "PAINT" && (
+          <section className="pt-3 border-t border-zinc-800 space-y-2.5">
+            <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+              Vertex Paint Palette
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 bg-zinc-900 p-1 rounded border border-zinc-800">
+              {(
+                [
+                  { id: "FACE", label: "Face Brush" },
+                  { id: "OBJECT", label: "Whole Object" },
+                ] as { id: PaintSubMode; label: string }[]
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  onClick={() => setPaintSubMode(sub.id)}
+                  className={`py-1 rounded-xs text-[11px] font-medium transition-colors ${
+                    paintSubMode === sub.id
+                      ? "bg-orange-500 text-zinc-950 font-semibold"
+                      : "text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="color"
+                value={activeColor}
+                onChange={(e) => setActiveColor(e.target.value)}
+                className="w-9 h-8 bg-zinc-900 border border-zinc-800 rounded cursor-pointer"
+              />
+              <input
+                type="text"
+                value={activeColor}
+                onChange={(e) => setActiveColor(e.target.value)}
+                className="flex-1 bg-zinc-900 border border-zinc-800 rounded px-2 py-1.5 font-mono text-xs text-zinc-100 uppercase"
+              />
+            </div>
+
+            <div className="grid grid-cols-8 gap-1">
+              {SWATCH_COLORS.map((hex) => (
+                <button
+                  key={hex}
+                  onClick={() => setActiveColor(hex)}
+                  style={{ backgroundColor: hex }}
+                  className={`h-5 rounded-xs border transition-transform ${
+                    activeColor.toLowerCase() === hex.toLowerCase()
+                      ? "border-white scale-110"
+                      : "border-zinc-700 hover:scale-105"
+                  }`}
+                />
+              ))}
+            </div>
+
+            {selectedId && (
+              <button
+                onClick={handleFillObjectColor}
+                className="w-full flex items-center justify-center gap-1.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded text-xs text-zinc-200"
+              >
+                <PaintBucket className="w-3.5 h-3.5 text-orange-400" />
+                <span>Fill Selected Mesh</span>
+              </button>
+            )}
+          </section>
+        )}
+
+        {/* REFERENCE BLUEPRINTS (Front XY & Side YZ) */}
+        <section className="pt-3 border-t border-zinc-800 space-y-2">
+          <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+            Reference Blueprints
+          </div>
+
+          {(
+            [
+              {
+                slot: "front" as const,
+                label: "Front (XY)",
+                ref: frontFileRef,
+              },
+              { slot: "side" as const, label: "Side (YZ)", ref: sideFileRef },
+            ] as const
+          ).map(({ slot, label, ref }) => {
+            const cfg = referencePlanes[slot];
+            return (
+              <div
+                key={slot}
+                className="p-2 bg-zinc-900/70 border border-zinc-800 rounded space-y-2"
+              >
                 <input
                   ref={ref}
                   type="file"
                   accept="image/*"
                   className="hidden"
                   onChange={(e) => {
-                    handleUploadBlueprint(slot, e.target.files?.[0]);
+                    handleRefUpload(slot, e.target.files?.[0]);
                     e.target.value = "";
                   }}
                 />
-
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => ref.current?.click()}
-                    className="flex items-center gap-1 px-2 py-1 bg-zinc-800 hover:bg-zinc-700 text-[11px] text-zinc-200 rounded-xs"
-                  >
-                    <ImagePlus className="w-3 h-3 text-orange-400" />
-                    <span>{cfg.imageUrl ? "Replace" : "Load"}</span>
-                  </button>
-
-                  {cfg.imageUrl && (
-                    <>
-                      <button
-                        onClick={() =>
-                          handlePatchBlueprint(slot, { visible: !cfg.visible })
-                        }
-                        title={
-                          cfg.visible ? "Hide Blueprint" : "Show Blueprint"
-                        }
-                        className="p-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded-xs"
-                      >
-                        {cfg.visible ? (
-                          <Eye className="w-3 h-3 text-sky-400" />
-                        ) : (
-                          <EyeOff className="w-3 h-3 text-zinc-500" />
-                        )}
-                      </button>
-                      <button
-                        onClick={() =>
-                          sceneManager?.setReferenceImage(slot, null)
-                        }
-                        title="Remove Blueprint"
-                        className="p-1 bg-zinc-800 hover:bg-red-950/70 text-zinc-400 hover:text-red-400 rounded-xs"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </>
-                  )}
+                <div className="flex items-center justify-between">
+                  <span className="text-xs text-zinc-300">{label}</span>
+                  <div className="flex items-center gap-1">
+                    {cfg.imageUrl && (
+                      <>
+                        <button
+                          onClick={() => {
+                            updateReferencePlane(slot, {
+                              visible: !cfg.visible,
+                            });
+                            sceneManager?.syncReferencePlanes();
+                          }}
+                          title="Toggle Blueprint Visibility"
+                          className="p-1 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded text-zinc-300"
+                        >
+                          {cfg.visible ? (
+                            <Eye className="w-3 h-3" />
+                          ) : (
+                            <EyeOff className="w-3 h-3 text-zinc-500" />
+                          )}
+                        </button>
+                        <button
+                          onClick={() =>
+                            sceneManager?.clearReferenceImage(slot)
+                          }
+                          title="Remove Blueprint"
+                          className="p-1 bg-zinc-950 hover:bg-rose-950 border border-zinc-800 rounded text-rose-400"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      onClick={() => ref.current?.click()}
+                      className="flex items-center gap-1 px-2 py-1 bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 rounded text-[11px] text-zinc-200"
+                    >
+                      <ImagePlus className="w-3 h-3 text-orange-400" />
+                      <span>Load</span>
+                    </button>
+                  </div>
                 </div>
+
+                {cfg.imageUrl && (
+                  <div className="space-y-1.5 pt-1 border-t border-zinc-800/70">
+                    <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                      <span>Opacity</span>
+                      <span className="font-mono">
+                        {Math.round(cfg.opacity * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={1}
+                      step={0.05}
+                      value={cfg.opacity}
+                      onChange={(e) => {
+                        updateReferencePlane(slot, {
+                          opacity: parseFloat(e.target.value),
+                        });
+                        sceneManager?.syncReferencePlanes();
+                      }}
+                      className="w-full accent-orange-500 h-1 bg-zinc-800 rounded"
+                    />
+                    <div className="grid grid-cols-3 gap-1">
+                      <NumField
+                        label="Scl"
+                        min={0.1}
+                        step={0.1}
+                        value={cfg.scale}
+                        onChange={(v) => {
+                          updateReferencePlane(slot, { scale: v });
+                          sceneManager?.syncReferencePlanes();
+                        }}
+                      />
+                      <NumField
+                        label="X"
+                        step={0.1}
+                        value={cfg.offsetX}
+                        onChange={(v) => {
+                          updateReferencePlane(slot, { offsetX: v });
+                          sceneManager?.syncReferencePlanes();
+                        }}
+                      />
+                      <NumField
+                        label="Y"
+                        step={0.1}
+                        value={cfg.offsetY}
+                        onChange={(v) => {
+                          updateReferencePlane(slot, { offsetY: v });
+                          sceneManager?.syncReferencePlanes();
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
-
-              {cfg.imageUrl && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  <ScrubInput
-                    label="Opac"
-                    labelColor="text-zinc-400"
-                    value={cfg.opacity}
-                    step={0.05}
-                    fineStep={0.01}
-                    min={0.05}
-                    onChange={(v) =>
-                      handlePatchBlueprint(slot, {
-                        opacity: Math.min(1, Math.max(0.05, v)),
-                      })
-                    }
-                  />
-                  <ScrubInput
-                    label="Size"
-                    labelColor="text-orange-400"
-                    value={cfg.scale}
-                    step={0.1}
-                    fineStep={0.02}
-                    min={0.2}
-                    onChange={(v) => handlePatchBlueprint(slot, { scale: v })}
-                  />
-                  <ScrubInput
-                    label="OffX"
-                    labelColor="text-red-400"
-                    value={cfg.offsetX}
-                    step={0.05}
-                    fineStep={0.01}
-                    onChange={(v) => handlePatchBlueprint(slot, { offsetX: v })}
-                  />
-                  <ScrubInput
-                    label="OffY"
-                    labelColor="text-emerald-400"
-                    value={cfg.offsetY}
-                    step={0.05}
-                    fineStep={0.01}
-                    onChange={(v) => handlePatchBlueprint(slot, { offsetY: v })}
-                  />
-                </div>
-              )}
-            </div>
-          );
-        })}
+            );
+          })}
+        </section>
       </div>
     </aside>
   );

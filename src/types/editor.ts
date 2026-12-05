@@ -8,6 +8,52 @@ export type CameraViewPreset = "PERSP" | "FRONT" | "SIDE" | "TOP";
 export type ReferenceSlot = "front" | "side";
 export type ProportionalFalloff = "SMOOTH" | "LINEAR" | "SHARP";
 
+export type PrimitiveParams =
+  | {
+      type: "box";
+      width: number;
+      height: number;
+      depth: number;
+      widthSegments: number;
+      heightSegments: number;
+      depthSegments: number;
+    }
+  | {
+      type: "cylinder";
+      topDiameter: number;
+      bottomDiameter: number;
+      height: number;
+      radialSegments: number;
+      heightSegments: number;
+      openEnded: boolean;
+    }
+  | {
+      type: "cone";
+      bottomDiameter: number;
+      height: number;
+      radialSegments: number;
+      heightSegments: number;
+      openEnded: boolean;
+    }
+  | {
+      type: "icosphere";
+      diameter: number;
+      detail: number;
+    }
+  | {
+      type: "plane";
+      width: number;
+      depth: number;
+      widthSegments: number;
+      depthSegments: number;
+    };
+
+export interface EditMeasurement {
+  label: string;
+  value: string;
+  subtext?: string;
+}
+
 export interface ReferencePlaneConfig {
   imageUrl: string | null;
   opacity: number;
@@ -40,6 +86,7 @@ export interface SerializedNode {
   rotation: [number, number, number];
   scale: [number, number, number];
   children: SerializedNode[];
+  primitiveParams?: PrimitiveParams;
   geometry?: {
     positions: number[];
     normals: number[];

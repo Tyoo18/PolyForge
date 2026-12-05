@@ -117,7 +117,7 @@ export function Toolbar({
           className="flex items-center gap-1.5 px-2 py-1 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded text-xs text-zinc-200 transition-colors"
         >
           <FolderOpen className="w-3.5 h-3.5 text-orange-400 shrink-0" />
-          <span className="font-mono text-[11px] max-w-27.5 truncate">
+          <span className="font-mono text-[11px] max-w-[110px] truncate">
             {projectName}
           </span>
           {lastSavedAt && (

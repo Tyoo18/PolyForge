@@ -5,6 +5,7 @@ import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type {
   BooleanOperation,
   CameraViewPreset,
+  PrimitiveParams,
   PrimitiveType,
   ReferenceSlot,
   SceneNodeData,
@@ -341,7 +342,7 @@ export class SceneManager {
     });
   }
 
-  // --- Geometry & Primitive Factory ---
+  // --- Geometry & Parametric Primitive Factory ---
 
   public prepareLowPolyGeometry(
     rawGeom: THREE.BufferGeometry,
@@ -369,41 +370,138 @@ export class SceneManager {
       roughness: 0.78,
       metalness: 0.08,
       flatShading: true,
+      side: THREE.DoubleSide,
     });
+  }
+
+  public createDefaultPrimitiveParams(type: PrimitiveType): PrimitiveParams {
+    switch (type) {
+      case "box":
+        return {
+          type: "box",
+          width: 1,
+          height: 1,
+          depth: 1,
+          widthSegments: 1,
+          heightSegments: 1,
+          depthSegments: 1,
+        };
+      case "cylinder":
+        return {
+          type: "cylinder",
+          topDiameter: 1,
+          bottomDiameter: 1,
+          height: 1,
+          radialSegments: 24,
+          heightSegments: 1,
+          openEnded: false,
+        };
+      case "cone":
+        return {
+          type: "cone",
+          bottomDiameter: 1,
+          height: 1,
+          radialSegments: 24,
+          heightSegments: 1,
+          openEnded: false,
+        };
+      case "icosphere":
+        return {
+          type: "icosphere",
+          diameter: 1,
+          detail: 1,
+        };
+      case "plane":
+        return {
+          type: "plane",
+          width: 1,
+          depth: 1,
+          widthSegments: 1,
+          depthSegments: 1,
+        };
+    }
+  }
+
+  public buildGeometryFromParams(
+    params: PrimitiveParams,
+    hexColor: string,
+  ): THREE.BufferGeometry {
+    let rawGeom: THREE.BufferGeometry;
+
+    switch (params.type) {
+      case "box": {
+        rawGeom = new THREE.BoxGeometry(
+          Math.max(0.01, params.width),
+          Math.max(0.01, params.height),
+          Math.max(0.01, params.depth),
+          Math.max(1, Math.min(32, Math.round(params.widthSegments))),
+          Math.max(1, Math.min(32, Math.round(params.heightSegments))),
+          Math.max(1, Math.min(32, Math.round(params.depthSegments))),
+        );
+        break;
+      }
+      case "cylinder": {
+        const topR = Math.max(0, params.topDiameter * 0.5);
+        const botR = Math.max(0, params.bottomDiameter * 0.5);
+        rawGeom = new THREE.CylinderGeometry(
+          topR,
+          botR,
+          Math.max(0.01, params.height),
+          Math.max(3, Math.min(64, Math.round(params.radialSegments))),
+          Math.max(1, Math.min(32, Math.round(params.heightSegments))),
+          params.openEnded,
+        );
+        break;
+      }
+      case "cone": {
+        const botR = Math.max(0.005, params.bottomDiameter * 0.5);
+        rawGeom = new THREE.ConeGeometry(
+          botR,
+          Math.max(0.01, params.height),
+          Math.max(3, Math.min(64, Math.round(params.radialSegments))),
+          Math.max(1, Math.min(32, Math.round(params.heightSegments))),
+          params.openEnded,
+        );
+        break;
+      }
+      case "icosphere": {
+        const radius = Math.max(0.005, params.diameter * 0.5);
+        const detail = Math.max(0, Math.min(4, Math.round(params.detail)));
+        rawGeom = new THREE.IcosahedronGeometry(radius, detail);
+        break;
+      }
+      case "plane": {
+        rawGeom = new THREE.PlaneGeometry(
+          Math.max(0.01, params.width),
+          Math.max(0.01, params.depth),
+          Math.max(1, Math.min(32, Math.round(params.widthSegments))),
+          Math.max(1, Math.min(32, Math.round(params.depthSegments))),
+        );
+        rawGeom.rotateX(-Math.PI / 2);
+        break;
+      }
+    }
+
+    const prepared = this.prepareLowPolyGeometry(rawGeom, hexColor);
+    rawGeom.dispose();
+    return prepared;
   }
 
   public addPrimitive(
     type: PrimitiveType,
     parentId?: string | null,
   ): THREE.Mesh {
-    let rawGeom: THREE.BufferGeometry;
-    switch (type) {
-      case "box":
-        rawGeom = new THREE.BoxGeometry(1, 1, 1);
-        break;
-      case "cylinder":
-        rawGeom = new THREE.CylinderGeometry(0.5, 0.5, 1, 8, 3);
-        break;
-      case "icosphere":
-        rawGeom = new THREE.IcosahedronGeometry(0.5, 1);
-        break;
-      case "cone":
-        rawGeom = new THREE.ConeGeometry(0.5, 1, 8);
-        break;
-      case "plane":
-        rawGeom = new THREE.PlaneGeometry(1, 1);
-        rawGeom.rotateX(-Math.PI / 2);
-        break;
-    }
+    const { activeColor } = useEditorStore.getState();
+    const params = this.createDefaultPrimitiveParams(type);
+    const geom = this.buildGeometryFromParams(params, activeColor);
 
-    const activeColor = useEditorStore.getState().activeColor;
-    const geom = this.prepareLowPolyGeometry(rawGeom, activeColor);
     const mesh = new THREE.Mesh(geom, this.createMaterial());
     mesh.castShadow = true;
     mesh.receiveShadow = true;
 
     const id = crypto.randomUUID();
     mesh.userData.id = id;
+    mesh.userData.primitiveParams = { ...params };
     mesh.name = `${type.charAt(0).toUpperCase() + type.slice(1)}_${this.objectMap.size + 1}`;
     mesh.position.set(0, type === "plane" ? 0.01 : 0.5, 0);
 
@@ -415,6 +513,81 @@ export class SceneManager {
     this.syncOutliner();
     this.pushHistory();
     return mesh;
+  }
+
+  public updateSelectedPrimitiveParams(
+    patch: Record<string, unknown>,
+    commitHistory = true,
+  ) {
+    const id = useEditorStore.getState().selectedId;
+    const obj = this.getObjectById(id);
+    if (!(obj instanceof THREE.Mesh) || !obj.userData.primitiveParams) return;
+
+    const prevParams = obj.userData.primitiveParams as PrimitiveParams;
+    const nextParams = { ...prevParams, ...patch } as PrimitiveParams;
+
+    // Preserve current base vertex color if user already painted the object
+    let hexColor = useEditorStore.getState().activeColor;
+    const colAttr = obj.geometry.getAttribute("color");
+    if (colAttr && colAttr.count > 0) {
+      const c = new THREE.Color(
+        colAttr.getX(0),
+        colAttr.getY(0),
+        colAttr.getZ(0),
+      );
+      hexColor = `#${c.getHexString()}`;
+    }
+
+    // Anchor bottom Y position when height changes so objects don't sink through floor
+    const prevHeight = "height" in prevParams ? prevParams.height : null;
+    const nextHeight = "height" in nextParams ? nextParams.height : null;
+    if (
+      prevHeight !== null &&
+      nextHeight !== null &&
+      Math.abs(nextHeight - prevHeight) > 1e-6
+    ) {
+      obj.position.y += (nextHeight - prevHeight) * 0.5 * obj.scale.y;
+    }
+
+    obj.geometry.dispose();
+    obj.geometry = this.buildGeometryFromParams(nextParams, hexColor);
+    obj.userData.primitiveParams = nextParams;
+
+    this.syncSelectedTransform();
+    if (commitHistory) {
+      this.pushHistory();
+    }
+  }
+
+  public snapSelectedPrimitiveTo60Deg() {
+    const id = useEditorStore.getState().selectedId;
+    const obj = this.getObjectById(id);
+    if (!(obj instanceof THREE.Mesh) || !obj.userData.primitiveParams) return;
+
+    const params = obj.userData.primitiveParams as PrimitiveParams;
+    const sqrt3 = Math.sqrt(3); // 1 / tan(30 deg) => apex angle 60 deg
+
+    if (params.type === "cone") {
+      const radialDiff = Math.max(0.025, params.bottomDiameter * 0.5);
+      const targetHeight = Math.round(radialDiff * sqrt3 * 1000) / 1000;
+      this.updateSelectedPrimitiveParams({ height: targetHeight }, true);
+      return;
+    }
+
+    if (params.type === "cylinder") {
+      let topD = params.topDiameter;
+      let botD = params.bottomDiameter;
+      // If top and bottom diameters are currently identical, taper bottom to 20% first
+      if (Math.abs(topD - botD) < 0.01) {
+        botD = Math.max(0.05, Math.round(topD * 0.2 * 100) / 100);
+      }
+      const radialDiff = Math.abs(topD - botD) * 0.5;
+      const targetHeight = Math.round(radialDiff * sqrt3 * 1000) / 1000;
+      this.updateSelectedPrimitiveParams(
+        { topDiameter: topD, bottomDiameter: botD, height: targetHeight },
+        true,
+      );
+    }
   }
 
   public createGroup(name?: string, parentId?: string | null): THREE.Group {
@@ -634,6 +807,9 @@ export class SceneManager {
         const mesh = new THREE.Mesh(clonedGeom, this.createMaterial());
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+        if (src.userData.primitiveParams) {
+          mesh.userData.primitiveParams = { ...src.userData.primitiveParams };
+        }
         copy = mesh;
       } else {
         copy = new THREE.Group();
@@ -887,14 +1063,58 @@ export class SceneManager {
     }
   }
 
+  public updateSelectedDimensions(
+    targetDims: [number, number, number],
+    commitHistory = true,
+  ) {
+    const id = useEditorStore.getState().selectedId;
+    const obj = this.getObjectById(id);
+    if (!obj) return;
+
+    obj.updateWorldMatrix(true, true);
+    const box = new THREE.Box3().setFromObject(obj);
+    if (box.isEmpty()) return;
+
+    const currentSize = new THREE.Vector3();
+    box.getSize(currentSize);
+
+    const currArr: [number, number, number] = [
+      currentSize.x,
+      currentSize.y,
+      currentSize.z,
+    ];
+    const scaleArr: [number, number, number] = [
+      obj.scale.x,
+      obj.scale.y,
+      obj.scale.z,
+    ];
+
+    for (let i = 0; i < 3; i++) {
+      if (currArr[i] > 1e-5) {
+        const nextVal = Math.max(0.005, targetDims[i]);
+        const ratio = nextVal / currArr[i];
+        scaleArr[i] = Math.max(0.005, scaleArr[i] * ratio);
+      }
+    }
+
+    obj.scale.set(...scaleArr);
+    this.syncSelectedTransform();
+    if (commitHistory) {
+      this.pushHistory();
+    }
+  }
+
   public syncSelectedTransform() {
     const id = useEditorStore.getState().selectedId;
     const obj = this.getObjectById(id);
     if (!obj) {
       useEditorStore.getState().setSelectedTransform(null);
+      useEditorStore.getState().setSelectedDimensions(null);
+      useEditorStore.getState().setSelectedPrimitiveParams(null);
       return;
     }
 
+    obj.updateWorldMatrix(true, true);
     const round = (n: number) => Math.round(n * 1000) / 1000;
     const transform: TransformValues = {
       position: [
@@ -910,6 +1130,22 @@ export class SceneManager {
       scale: [round(obj.scale.x), round(obj.scale.y), round(obj.scale.z)],
     };
     useEditorStore.getState().setSelectedTransform(transform);
+
+    const box = new THREE.Box3().setFromObject(obj);
+    if (box.isEmpty()) {
+      useEditorStore.getState().setSelectedDimensions(null);
+    } else {
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      useEditorStore
+        .getState()
+        .setSelectedDimensions([round(size.x), round(size.y), round(size.z)]);
+    }
+
+    const params = obj.userData?.primitiveParams as PrimitiveParams | undefined;
+    useEditorStore
+      .getState()
+      .setSelectedPrimitiveParams(params ? { ...params } : null);
   }
 
   public renameNode(id: string, newName: string) {
@@ -1078,6 +1314,9 @@ export class SceneManager {
       };
 
       if (child instanceof THREE.Mesh) {
+        if (child.userData.primitiveParams) {
+          entry.primitiveParams = { ...child.userData.primitiveParams };
+        }
         const pos = child.geometry.getAttribute("position");
         const norm = child.geometry.getAttribute("normal");
         const col = child.geometry.getAttribute("color");
@@ -1122,6 +1361,9 @@ export class SceneManager {
         const mesh = new THREE.Mesh(geom, this.createMaterial());
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+        if (item.primitiveParams) {
+          mesh.userData.primitiveParams = { ...item.primitiveParams };
+        }
         obj = mesh;
       }
 

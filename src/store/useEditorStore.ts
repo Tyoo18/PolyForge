@@ -8,6 +8,8 @@ import type {
   ReferenceSlot,
   ReferencePlaneConfig,
   ProportionalFalloff,
+  PrimitiveParams,
+  EditMeasurement,
   SceneNodeData,
   TransformValues,
 } from "../types/editor";
@@ -37,6 +39,9 @@ interface EditorState {
   selectedId: string | null;
   selectedIds: string[];
   selectedTransform: TransformValues | null;
+  selectedDimensions: [number, number, number] | null;
+  selectedPrimitiveParams: PrimitiveParams | null;
+  editMeasurement: EditMeasurement | null;
   canUndo: boolean;
   canRedo: boolean;
 
@@ -68,6 +73,9 @@ interface EditorState {
   setSelectedIds: (ids: string[]) => void;
   toggleSelectedId: (id: string) => void;
   setSelectedTransform: (t: TransformValues | null) => void;
+  setSelectedDimensions: (dims: [number, number, number] | null) => void;
+  setSelectedPrimitiveParams: (params: PrimitiveParams | null) => void;
+  setEditMeasurement: (m: EditMeasurement | null) => void;
   setHistoryFlags: (canUndo: boolean, canRedo: boolean) => void;
 }
 
@@ -108,6 +116,9 @@ export const useEditorStore = create<EditorState>((set) => ({
   selectedId: null,
   selectedIds: [],
   selectedTransform: null,
+  selectedDimensions: null,
+  selectedPrimitiveParams: null,
+  editMeasurement: null,
   canUndo: false,
   canRedo: false,
 
@@ -115,8 +126,8 @@ export const useEditorStore = create<EditorState>((set) => ({
     set({ projectId, projectName, lastSavedAt: savedAt }),
   setProjectName: (projectName) => set({ projectName }),
   setLastSavedAt: (lastSavedAt) => set({ lastSavedAt }),
-  setMode: (mode) => set({ mode, pivotMode: false }),
-  setEditSubMode: (editSubMode) => set({ editSubMode }),
+  setMode: (mode) => set({ mode, pivotMode: false, editMeasurement: null }),
+  setEditSubMode: (editSubMode) => set({ editSubMode, editMeasurement: null }),
   setPaintSubMode: (paintSubMode) => set({ paintSubMode }),
   setTransformMode: (transformMode) => set({ transformMode }),
   setCameraView: (cameraView) => set({ cameraView }),
@@ -172,5 +183,9 @@ export const useEditorStore = create<EditorState>((set) => ({
       };
     }),
   setSelectedTransform: (selectedTransform) => set({ selectedTransform }),
+  setSelectedDimensions: (selectedDimensions) => set({ selectedDimensions }),
+  setSelectedPrimitiveParams: (selectedPrimitiveParams) =>
+    set({ selectedPrimitiveParams }),
+  setEditMeasurement: (editMeasurement) => set({ editMeasurement }),
   setHistoryFlags: (canUndo, canRedo) => set({ canUndo, canRedo }),
 }));
